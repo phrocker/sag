@@ -55,6 +55,9 @@ PARSE = [
     ("p103-unknown-statement", N, H + "RUN start()", "Unknown statement keyword."),
     ("p104-unterminated-string", N, H + 'DO f("abc)', "Unterminated string."),
     ("p105-header-field-order", N, "H v 1 src=a id=m1 dst=b ts=1\nDO start()", "Header fields are positional."),
+    ("p106-deep-list-nesting", N, H + "DO f(" + "[" * 3000 + "]" * 3000 + ")", "Lists nested 3000 deep are rejected as a parse failure, never as a crash."),
+    ("p107-deep-paren-nesting", N, H + "Q " + "(" * 3000 + "1" + ")" * 3000, "Parentheses nested 3000 deep are rejected as a parse failure, never as a crash."),
+    ("p108-deep-if-chain", N, H + "IF a==1 THEN " * 3000 + "DO f()", "IF statements nested 3000 deep are rejected as a parse failure, never as a crash."),
     # --- hazards: surprising but relied on ---
     ("b001-negative-number", B, H + "DO f(-1)", "Numbers have no sign."),
     ("b002-trailing-newline", B, H + "DO start()\n", "A trailing newline after the body."),
@@ -86,9 +89,6 @@ PARSE = [
     ("u007-query-bool-literal", U, H + "Q true", "Python minifies the literal as True, which re-parses as a path; Java writes true."),
     ("u008-query-null-literal", U, H + "Q null", "Python minifies the literal as None, which re-parses as a path; Java writes null."),
     ("u009-control-bool-condition", U, H + "IF true THEN DO start()", "Python minifies the condition as True; Java writes true."),
-    ("u010-deep-list-nesting", U, H + "DO f(" + "[" * 3000 + "]" * 3000 + ")", "3000 nested lists: Python hits its recursion limit and reports a parse error. No implementation has a stated nesting limit."),
-    ("u011-deep-paren-nesting", U, H + "Q " + "(" * 3000 + "1" + ")" * 3000, "3000 nested parentheses in an expression: same failure mode as u010."),
-    ("u012-deep-if-chain", U, H + "IF a==1 THEN " * 3000 + "DO f()", "3000 nested IF statements: same failure mode as u010."),
     ("u006-ttl-over-32-bits", U, "H v 1 id=m1 src=a dst=b ts=1 ttl=2147483648\nDO start()", "Java parses ttl with Integer.parseInt and fails; Python accepts."),
 ]
 
@@ -108,6 +108,7 @@ EXPR = [
     ("e012-string-compare-error", N, '"a">1', [], "Ordering on non-numbers is an error."),
     ("e013-arithmetic-result", N, "7/2", [], "Arithmetic always yields a float."),
     ("e014-string-equality", N, 'name=="ab"', [("name", "string", "ab")], "String equality."),
+    ("e016-deep-paren-nesting", N, "(" * 3000 + "1" + ")" * 3000, [], "Parentheses nested 3000 deep are an error, never a crash."),
     ("e015-division-by-zero", N, "1/0", [], "Division by zero is an error in both implementations."),
     ("e100-whitespace-in-string", B, 'name=="a b"', [("name", "string", "ab")], "All whitespace is stripped before parsing, including inside string literals."),
     ("e101-spaced-subtraction", B, "balance - 1 > 0", [("balance", "int", "5")], "After whitespace stripping, balance-1 is one identifier and looks up a missing path."),
@@ -116,7 +117,6 @@ EXPR = [
     ("e104-number-truthiness", B, "0||false", [], "Zero is falsy."),
     ("e200-bool-equals-int", U, "true==1", [], "Python treats bool as a number and returns true; Java returns false."),
     ("e201-bool-ordering", U, "flag>0", [("flag", "bool", "true")], "Python returns true; Java raises because Boolean is not a Number."),
-    ("e204-deep-paren-nesting", U, "(" * 3000 + "1" + ")" * 3000, [], "3000 nested parentheses: Python hits its recursion limit and reports an error."),
     ("e203-int-over-32-bits", U, "2147483648>1", [], "Java fails to parse the literal; Python evaluates."),
 ]
 

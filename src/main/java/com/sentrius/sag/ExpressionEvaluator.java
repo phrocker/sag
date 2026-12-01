@@ -40,6 +40,10 @@ public class ExpressionEvaluator {
             return evaluateExpr(exprContext, context);
         } catch (Exception e) {
             throw new SAGParseException("Failed to evaluate expression: " + e.getMessage(), e);
+        } catch (StackOverflowError e) {
+            // See SAGMessageParser.parse: deep nesting must be a parse
+            // failure, not an uncaught error.
+            throw new SAGParseException("Failed to evaluate expression: nesting too deep");
         }
     }
     

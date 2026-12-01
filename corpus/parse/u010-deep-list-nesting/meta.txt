@@ -1,4 +1,0 @@
-tag: undefined
-expect: unspecified
-baseline: 1.2.3
-note: 3000 nested lists: Python hits its recursion limit and reports a parse error. No implementation has a stated nesting limit.

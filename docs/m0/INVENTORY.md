@@ -142,24 +142,25 @@ Tagged `undefined`. Both columns were executed: Python locally, Java in CI.
 | `u006` | TTL above 2^31-1 | Accepted | Parse error |
 | `u004` | `10000000000000000000000.0` | Minified as `1e+22`, which does not parse | Minified as `1.0E22`, which does not parse |
 | `u007`, `u008`, `u009` | Literal `true` or `null` as a query or condition | Minified as `True` / `None`, which re-parse as paths | Minified as `true` / `null` |
-| `u010`, `u011`, `u012` | Lists, parentheses or `IF` nested 3000 deep | Parse error (interpreter recursion limit) | **Uncaught `StackOverflowError`** |
 | `e200` | `true==1` | true (bool is a number) | false |
 | `e201` | `flag>0` with a boolean | true | error |
 | `e203` | Integer literal above 2^31-1 in an expression | Evaluated | error |
-| `e204` | Parentheses nested 3000 deep in the evaluator | error | **Uncaught `StackOverflowError`** |
 
 Three of these matter most.
 
 - **The wire form is not deterministic across implementations** (`u001`,
   `u002`). The minified form is the wire format. `u013` shows why this is
   easy to miss: an input can agree by accident.
-- **Java can be crashed by a 6 KB message** (`u010` to `u012`, `e204`).
-  `SAGMessageParser.parse` and `ExpressionEvaluator.evaluate` catch
-  `Exception`; `StackOverflowError` is an `Error` and escapes. Any Java
-  service that parses untrusted SAG can have the handling thread killed by
-  one message. Python reports a parse error only because the interpreter's
-  recursion limit happens to trip first. Neither implementation has a
-  stated nesting limit.
+- **Java could be crashed by a 6 KB message. Fixed.** At the 1.2.3
+  baseline, lists, parentheses or `IF` statements nested 3000 deep raised
+  `StackOverflowError` in `SAGMessageParser.parse` and
+  `ExpressionEvaluator.evaluate`. Both caught `Exception`, and this is an
+  `Error`, so it escaped and could kill the handling thread. Both now turn
+  it into `SAGParseException`, and the cases are normative (`p106` to
+  `p108`, `e016`): every implementation must reject them cleanly. Python
+  rejects them because the interpreter's recursion limit trips. Neither
+  implementation has a stated nesting limit yet; that remains a decision
+  for M1.
 - **Reading the source was not enough.** Two predictions made from the Java
   source were wrong and were corrected by running it: division by zero is
   an error in Java too (now the normative case `e015`), and the first
@@ -173,7 +174,7 @@ Chaos-style checks run against this change, all on 2026-12-01.
 | --- | --- | --- |
 | Mutated and generated messages thrown at the Python parser, minifier and guardrail | 5,045 inputs | No exception other than `SAGParseException`. 203 inputs parsed; every round-trip failure among them is one already in the corpus (`b019`, `u004`, `u007`). |
 | Random expressions thrown at the Python evaluator | 5,000 inputs | No exception other than `SAGParseException` |
-| Deep nesting and very large inputs | Depths 50 to 5000; up to 2 MB | Python: recursion limit near depth 200 to 400, reported as a parse error. Java: `StackOverflowError` at depth 3000. Parsing is linear but slow in Python: 40,000 statements take about 3 seconds. |
+| Deep nesting and very large inputs | Depths 50 to 5000; up to 2 MB | Python: recursion limit near depth 200 to 400, reported as a parse error. Java at the baseline: `StackOverflowError` at depth 3000, since fixed. Parsing is linear but slow in Python: 40,000 statements take about 3 seconds. |
 | Every asserted expectation in the corpus corrupted, one at a time | 327 corruptions | The Python runner rejected all 327 |
 | Runner self-tests with damaged cases | 7 per language | Both runners fail as required; these now run in CI |
 
@@ -219,21 +220,23 @@ is written.
 | Does the legacy Rust profile reproduce `True` / `None` (`u007` to `u009`)? | It is a Python-only fault. Matching Java (`true` / `null`) is correct and breaks nothing that parses today. |
 | Integer width for values, timestamps and TTL | Python is unbounded, Java is 32 or 64 bit. Rust needs a stated width and a stated error. |
 | Does the Rust evaluator strip whitespace inside string literals (`e100`)? | Both implementations do. It is tagged bug-compatible, so legacy must and strict must not. |
-| What are the limits on message size and nesting depth? | Neither implementation states one, and Java crashes without one (`u010` to `u012`). The Rust parser needs explicit limits and a defined error for exceeding them, in both profiles. |
+| What are the limits on message size and nesting depth? | Neither implementation states one. Java now survives deep nesting by catching the stack overflow, and Python by its recursion limit; both depend on the runtime's stack, not on a rule. The Rust parser needs explicit limits and a defined error for exceeding them, in both profiles. |
+
+## Fixed since the baseline
+
+- The Java crash on deep nesting: `SAGMessageParser.parse` and
+  `ExpressionEvaluator.evaluate` report `SAGParseException`.
 
 ## Not fixed here
 
-This change records the Java crash and the ordering difference; it does
-not fix them. Both are defects in the shipped 1.2.x implementations and
-belong in their own changes: a nesting limit (or a `StackOverflowError`
-guard) in the Java parser and evaluator, and an insertion-ordered map in
-the Java visitor.
+- The Java visitor keeps named arguments and object keys in a `HashMap`,
+  so its minified form is in hash order (`u001`, `u002`).
 
 ## M0 exit criteria
 
 | Criterion | State |
 | --- | --- |
-| Tagged corpus at the 1.2.3 baseline | Done: 101 cases (69 parse, 24 expression, 8 guardrail); 54 normative, 30 bug-compatible, 17 undefined |
+| Tagged corpus at the 1.2.3 baseline | Done: 101 cases (69 parse, 24 expression, 8 guardrail); 58 normative, 30 bug-compatible, 13 undefined |
 | Corpus passes on Python | Done, executed |
 | Corpus passes on Java | Done: the corpus tests pass in the Maven workflow on pull request #15, including seven self-tests that require the runner to fail on damaged cases |
 | Every porting hazard has a tagged case | Done |
