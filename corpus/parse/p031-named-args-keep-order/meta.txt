@@ -1,0 +1,5 @@
+tag: normative
+expect: ok
+baseline: 1.2.3
+note: Named arguments are minified in the order written, not sorted and not in hash order.
+roundtrip: stable

@@ -47,6 +47,11 @@ PARSE = [
     ("p027-crlf", N, "H v 1 id=m1 src=a dst=b ts=1\r\nDO start()", "CRLF between header and body."),
     ("p028-blank-lines", N, "H v 1 id=m1 src=a dst=b ts=1\n\n\nDO start()", "Several newlines between header and body."),
     ("p029-number-normalization", N, H + "DO f(007,1.50)", "Leading zeros and trailing fraction zeros are not preserved."),
+    ("p031-named-args-keep-order", N, H + "DO f(b=1, a=2)", "Named arguments are minified in the order written, not sorted and not in hash order."),
+    ("p032-object-keys-keep-order", N, H + 'DO f({"b": 1, "a": 2})', "Object keys are minified in the order written."),
+    ("p033-three-named-args", N, H + "DO f(zeta=1, alpha=2, mid=3)", "Three named arguments, in the order written."),
+    ("p034-event-named-args-keep-order", N, H + "EVT done(b=1, a=2)", "Event named arguments keep their order too."),
+    ("p035-fold-state-keeps-order", N, H + 'FOLD f1 "s" STATE {"b": 1, "a": {"d": 1, "c": 2}}', "Fold state keeps key order at every level."),
     ("p030-readme-example", N, 'H v 1 id=msg1 src=agent1 dst=agent2 ts=1234567890 corr=parent1 ttl=30\nDO deploy("app1", version=42) P:security PRIO=HIGH BECAUSE balance>1000;Q health.status WHERE cpu>80;A state.ready = true;IF ready==true THEN DO start() ELSE DO wait();EVT deployComplete("app1");ERR TIMEOUT "Connection timed out";FOLD fold123 "Summary of prior work" STATE {"key": "value"};RECALL fold123', "The README example as one message."),
     # --- must be rejected ---
     ("p100-no-header", N, "DO start()", "Header is mandatory."),
@@ -80,9 +85,6 @@ PARSE = [
     ("b019-query-string-literal", B, H + 'Q "hello world"', "A string query is minified without quotes and no longer parses."),
     ("b020-logical-reason-quoted", B, H + "DO f() BECAUSE ready&&armed", "An expression reason with only logical operators is minified as a quoted string."),
     # --- implementations differ or output is unusable ---
-    ("u001-multiple-named-args", U, H + "DO f(b=1, a=2)", "Java stores named args in a HashMap and minifies in hash order (a, b); Python minifies in insertion order (b, a)."),
-    ("u002-object-multiple-keys", U, H + 'DO f({"b": 1, "a": 2})', "Java stores objects in a HashMap and minifies in hash order (a, b); Python minifies in insertion order (b, a)."),
-    ("u013-named-args-order-coincides", U, H + "DO f(zeta=1, alpha=2, mid=3)", "Same hazard as u001, but for these keys Java's hash order happens to equal insertion order. Agreement on one input proves nothing."),
     ("u003-int-over-32-bits", U, H + "DO f(2147483648)", "Java parses value INT with Integer.parseInt and fails; Python accepts."),
     ("u004-large-float", U, H + "DO f(10000000000000000000000.0)", "Python minifies to 1e+22, Java to 1.0E22; neither re-parses."),
     ("u005-timestamp-over-64-bits", U, "H v 1 id=m1 src=a dst=b ts=99999999999999999999\nDO start()", "Java parses ts with Long.parseLong and fails; Python accepts."),

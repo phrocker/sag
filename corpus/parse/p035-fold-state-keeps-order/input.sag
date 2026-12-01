@@ -1,0 +1,2 @@
+H v 1 id=m1 src=a dst=b ts=1
+FOLD f1 "s" STATE {"b": 1, "a": {"d": 1, "c": 2}}
