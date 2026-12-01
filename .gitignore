@@ -58,3 +58,6 @@ build/
 
 # Agent / grove run artifacts
 output/
+
+# Rust (Maven owns target/; see .cargo/config.toml)
+/target-cargo/

@@ -1,0 +1,4 @@
+tag: undefined
+expect: unspecified
+baseline: 1.2.3
+note: 3000 nested parentheses in an expression: same failure mode as u010.

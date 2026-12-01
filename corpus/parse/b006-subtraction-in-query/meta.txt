@@ -1,0 +1,5 @@
+tag: bug-compatible
+expect: ok
+baseline: 1.2.3
+note: Subtraction only lexes when the left side is not an identifier.
+roundtrip: stable

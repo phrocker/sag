@@ -1,0 +1,4 @@
+tag: bug-compatible
+expect: ok
+baseline: 1.2.3
+note: Whitespace around operators is accepted by the evaluator, though not inside a message.

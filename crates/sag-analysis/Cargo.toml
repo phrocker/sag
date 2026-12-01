@@ -1,0 +1,18 @@
+[package]
+name = "sag-analysis"
+description = "Authority reachability and information-flow analysis"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sag-authority.workspace = true
+sag-ir.workspace = true
+sag-model.workspace = true

@@ -1,0 +1,2 @@
+# Corpus files are compared byte for byte. Never convert line endings.
+corpus/** -text

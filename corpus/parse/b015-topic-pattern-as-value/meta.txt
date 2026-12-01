@@ -1,0 +1,4 @@
+tag: bug-compatible
+expect: error
+baseline: 1.2.3
+note: TOPIC_PATTERN lexes before IDENT, so a wildcard is not a value.

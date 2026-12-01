@@ -68,9 +68,9 @@ One header, multiple typed statements, each deterministically parseable by an AN
 
 ## What You Get
 
-**Parse once, use everywhere.** A single ANTLR grammar (`SAG.g4`) generates typed model objects in Java and Python with full feature parity. 146 Java tests, 346 Python tests.
+**Parse once, use everywhere.** A single ANTLR grammar (`SAG.g4`) generates typed model objects in Java and Python. The wire surface (parser, model, minifier, expressions, schema validation, guardrails, sanitizer) exists in both and is pinned by a shared corpus in [`corpus/`](corpus/README.md). The orchestration modules (fold engine, knowledge engine, tree, grove, tools, checkpoints, accounting, prompt builder) are Python-only.
 
-**Validate without an LLM.** A four-layer sanitizer pipeline — grammar parse, routing guard, schema validation, guardrail check — catches malformed, misrouted, or unauthorized messages before they reach your agents. No model calls required.
+**Validate without an LLM.** A four-layer sanitizer pipeline — grammar parse, routing guard, schema validation, guardrail check — catches malformed, misrouted, or schema-invalid messages before they reach your agents. No model calls required. The sanitizer is a validation aid, not a security boundary: header fields are asserted by the sender, and a `BECAUSE` precondition is written by the same party it constrains.
 
 **Track causality.** The correlation engine manages message IDs, parent threading, and conversation tree building automatically. Trace any message back through its full causal chain across agents.
 
@@ -114,7 +114,7 @@ Fold → Unfold produces **100% identical** messages across all test conversatio
 
 ### Java
 ```bash
-mvn clean install    # Build + test (146 tests)
+mvn clean install    # Build + test
 ```
 
 ### Python
@@ -122,7 +122,7 @@ mvn clean install    # Build + test (146 tests)
 cd python-sag
 python -m venv .venv && source .venv/bin/activate
 pip install antlr4-python3-runtime==4.13.1 pytest antlr4-tools
-make generate && make test    # Generate ANTLR + run 346 tests
+make generate && make test    # Generate ANTLR + run the tests
 ```
 
 ### Demos
@@ -489,5 +489,10 @@ Use `SoftwareDevProfile.get_verbs()` / `SoftwareDevProfile.getVerbs()` to intros
 ## CI/CD
 
 GitHub Actions runs on every push/PR:
-- **Java**: JDK 17, Maven build, 146 tests
-- **Python**: Python 3.10-3.12 matrix, ANTLR generation, ruff lint, 346 tests
+- **Java**: JDK 17, Maven build and tests, including the compatibility corpus
+- **Python**: Python 3.10-3.12 matrix, ANTLR generation, ruff lint, tests, and a check that the committed corpus matches the reference
+- **Rust**: format, clippy, tests, crate-boundary check and a `no_std` build of the core crates (workspace skeleton for RFC-0001)
+
+## License
+
+MIT. See [LICENSE](LICENSE).

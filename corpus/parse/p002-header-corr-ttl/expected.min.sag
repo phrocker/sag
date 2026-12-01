@@ -1,0 +1,2 @@
+H v 1 id=msg1 src=agent1 dst=agent2 ts=1234567890 corr=parent1 ttl=30
+DO start()

@@ -1,0 +1,4 @@
+tag: undefined
+expect: unspecified
+baseline: 1.2.3
+note: Python minifies to 1e+22, Java to 1.0E22; neither re-parses.

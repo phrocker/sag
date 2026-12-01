@@ -1,0 +1,5 @@
+tag: normative
+expect: ok
+baseline: 1.2.3
+note: Subscribe to a wildcard topic with a filter.
+roundtrip: stable

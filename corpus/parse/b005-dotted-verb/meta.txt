@@ -1,0 +1,5 @@
+tag: bug-compatible
+expect: ok
+baseline: 1.2.3
+note: IDENT allows '.': a dotted name is one identifier.
+roundtrip: stable

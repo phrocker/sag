@@ -1,0 +1,1 @@
+{"header":{"version":1,"id":"m1","src":"a","dst":"b","ts":1,"corr":null,"ttl":null},"statements":[{"type":"action","verb":"f","args":[],"named_args":{"a":2,"b":1},"policy":null,"policy_expr":null,"priority":null,"reason":null}]}

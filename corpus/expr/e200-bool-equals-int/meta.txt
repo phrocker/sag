@@ -1,0 +1,4 @@
+tag: undefined
+expect: unspecified
+baseline: 1.2.3
+note: Python treats bool as a number and returns true; Java returns false.

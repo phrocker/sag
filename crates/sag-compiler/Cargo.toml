@@ -1,0 +1,19 @@
+[package]
+name = "sag-compiler"
+description = "Authority synthesis: system description to netlist and artifacts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sag-system.workspace = true
+sag-ir.workspace = true
+sag-analysis.workspace = true
+sag-model.workspace = true

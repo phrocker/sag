@@ -1,0 +1,5 @@
+tag: normative
+expect: ok
+baseline: 1.2.3
+note: Path segment with a colon suffix.
+roundtrip: stable

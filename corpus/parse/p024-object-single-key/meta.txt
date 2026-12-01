@@ -1,0 +1,5 @@
+tag: normative
+expect: ok
+baseline: 1.2.3
+note: Object and nested object, one key each.
+roundtrip: stable

@@ -1,0 +1,5 @@
+tag: bug-compatible
+expect: ok
+baseline: 1.2.3
+note: A string query is minified without quotes and no longer parses.
+roundtrip: unparseable

@@ -1,0 +1,1 @@
+{"header":{"version":1,"id":"m1","src":"a","dst":"b","ts":1,"corr":null,"ttl":null},"statements":[{"type":"action","verb":"deploy","args":["app1"],"named_args":{},"policy":"security","policy_expr":"role==\"admin\"","priority":null,"reason":null}]}

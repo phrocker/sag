@@ -1,0 +1,43 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/sag-syntax",
+    "crates/sag-protocol",
+    "crates/sag-authority",
+    "crates/sag-ir",
+    "crates/sag-model",
+    "crates/sag-system",
+    "crates/sag-analysis",
+    "crates/sag-compiler",
+    "crates/sag-runtime",
+    "crates/sag-wasm",
+    "crates/sag-cli",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.97"
+license = "MIT"
+repository = "https://github.com/phrocker/sag"
+authors = ["Marc Parisi"]
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[workspace.dependencies]
+sag-syntax = { path = "crates/sag-syntax" }
+sag-protocol = { path = "crates/sag-protocol" }
+sag-authority = { path = "crates/sag-authority" }
+sag-ir = { path = "crates/sag-ir" }
+sag-model = { path = "crates/sag-model" }
+sag-system = { path = "crates/sag-system" }
+sag-analysis = { path = "crates/sag-analysis" }
+sag-compiler = { path = "crates/sag-compiler" }
+sag-runtime = { path = "crates/sag-runtime" }
+sag-wasm = { path = "crates/sag-wasm" }

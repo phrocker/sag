@@ -166,11 +166,13 @@ action = ActionStatement(
 assert validator.validate(action).is_valid
 ```
 
-### Sanitizer — the four-layer firewall
+### Sanitizer — the four-layer validation pipeline
 
 The sanitizer chains grammar parse → routing guard → schema validation
 → guardrail check into one call. Anything that fails any layer is
-rejected before reaching your agents.
+rejected before reaching your agents. It is a validation aid, not a
+security boundary: header fields are asserted by the sender, and a
+`BECAUSE` precondition is written by the same party it constrains.
 
 ```python
 from sag import (

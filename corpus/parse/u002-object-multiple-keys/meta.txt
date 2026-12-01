@@ -1,0 +1,4 @@
+tag: undefined
+expect: unspecified
+baseline: 1.2.3
+note: Java stores objects in a HashMap and minifies in hash order (a, b); Python minifies in insertion order (b, a).

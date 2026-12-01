@@ -1,0 +1,2 @@
+H v 1 id=msg1 src=agent1 dst=agent2 ts=1234567890 corr=parent1 ttl=30
+DO deploy("app1", version=42) P:security PRIO=HIGH BECAUSE balance>1000;Q health.status WHERE cpu>80;A state.ready = true;IF ready==true THEN DO start() ELSE DO wait();EVT deployComplete("app1");ERR TIMEOUT "Connection timed out";FOLD fold123 "Summary of prior work" STATE {"key": "value"};RECALL fold123

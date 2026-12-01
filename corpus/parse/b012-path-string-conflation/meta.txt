@@ -1,0 +1,5 @@
+tag: bug-compatible
+expect: ok
+baseline: 1.2.3
+note: A path value and a string are the same AST value; minify writes the path back as a quoted string.
+roundtrip: stable
