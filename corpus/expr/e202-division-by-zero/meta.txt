@@ -1,4 +1,0 @@
-tag: undefined
-expect: unspecified
-baseline: 1.2.3
-note: Python raises; Java returns null.

@@ -1,0 +1,4 @@
+tag: undefined
+expect: unspecified
+baseline: 1.2.3
+note: Same hazard as u001, but for these keys Java's hash order happens to equal insertion order. Agreement on one input proves nothing.

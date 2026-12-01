@@ -77,8 +77,9 @@ PARSE = [
     ("b019-query-string-literal", B, H + 'Q "hello world"', "A string query is minified without quotes and no longer parses."),
     ("b020-logical-reason-quoted", B, H + "DO f() BECAUSE ready&&armed", "An expression reason with only logical operators is minified as a quoted string."),
     # --- implementations differ or output is unusable ---
-    ("u001-multiple-named-args", U, H + "DO f(zeta=1, alpha=2, mid=3)", "Java stores named args in a HashMap; minified order differs from Python's insertion order."),
-    ("u002-object-multiple-keys", U, H + 'DO f({"zeta": 1, "alpha": 2, "mid": 3})', "Java stores objects in a HashMap; minified key order differs from Python's insertion order."),
+    ("u001-multiple-named-args", U, H + "DO f(b=1, a=2)", "Java stores named args in a HashMap and minifies in hash order (a, b); Python minifies in insertion order (b, a)."),
+    ("u002-object-multiple-keys", U, H + 'DO f({"b": 1, "a": 2})', "Java stores objects in a HashMap and minifies in hash order (a, b); Python minifies in insertion order (b, a)."),
+    ("u013-named-args-order-coincides", U, H + "DO f(zeta=1, alpha=2, mid=3)", "Same hazard as u001, but for these keys Java's hash order happens to equal insertion order. Agreement on one input proves nothing."),
     ("u003-int-over-32-bits", U, H + "DO f(2147483648)", "Java parses value INT with Integer.parseInt and fails; Python accepts."),
     ("u004-large-float", U, H + "DO f(10000000000000000000000.0)", "Python minifies to 1e+22, Java to 1.0E22; neither re-parses."),
     ("u005-timestamp-over-64-bits", U, "H v 1 id=m1 src=a dst=b ts=99999999999999999999\nDO start()", "Java parses ts with Long.parseLong and fails; Python accepts."),
@@ -107,6 +108,7 @@ EXPR = [
     ("e012-string-compare-error", N, '"a">1', [], "Ordering on non-numbers is an error."),
     ("e013-arithmetic-result", N, "7/2", [], "Arithmetic always yields a float."),
     ("e014-string-equality", N, 'name=="ab"', [("name", "string", "ab")], "String equality."),
+    ("e015-division-by-zero", N, "1/0", [], "Division by zero is an error in both implementations."),
     ("e100-whitespace-in-string", B, 'name=="a b"', [("name", "string", "ab")], "All whitespace is stripped before parsing, including inside string literals."),
     ("e101-spaced-subtraction", B, "balance - 1 > 0", [("balance", "int", "5")], "After whitespace stripping, balance-1 is one identifier and looks up a missing path."),
     ("e102-spaced-expression", B, "balance > 1000", [("balance", "int", "1500")], "Whitespace around operators is accepted by the evaluator, though not inside a message."),
@@ -114,7 +116,6 @@ EXPR = [
     ("e104-number-truthiness", B, "0||false", [], "Zero is falsy."),
     ("e200-bool-equals-int", U, "true==1", [], "Python treats bool as a number and returns true; Java returns false."),
     ("e201-bool-ordering", U, "flag>0", [("flag", "bool", "true")], "Python returns true; Java raises because Boolean is not a Number."),
-    ("e202-division-by-zero", U, "1/0", [], "Python raises; Java returns null."),
     ("e204-deep-paren-nesting", U, "(" * 3000 + "1" + ")" * 3000, [], "3000 nested parentheses: Python hits its recursion limit and reports an error."),
     ("e203-int-over-32-bits", U, "2147483648>1", [], "Java fails to parse the literal; Python evaluates."),
 ]

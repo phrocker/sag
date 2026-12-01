@@ -7,11 +7,11 @@ port.
 
 Everything in the "Confirmed by execution" sections was run against the
 Python implementation while this inventory was written. Java could not be
-built in that environment, so statements about Java's behaviour on
-`undefined` cases are marked "from source" and are not asserted by any
-test. The `normative` and `bug-compatible` cases are asserted on Java: the
-Java corpus runner passed all 97 tests on its first CI run, on pull
-request #15.
+built in that environment, so Java was first read and then executed in CI:
+the Java corpus runner asserts every `normative` and `bug-compatible` case,
+and prints what it observes on every `undefined` case. The Java column of
+the divergence table below is taken from those CI logs on pull request #15,
+not from reading the source. Reading the source got two of them wrong.
 
 ## Baseline
 
@@ -131,25 +131,55 @@ Each row is a corpus case. All are tagged `bug-compatible` unless noted.
 
 ## Divergences between implementations
 
-Tagged `undefined`. The Python column was executed. The Java column is
-from source and is not asserted by any test.
+Tagged `undefined`. Both columns were executed: Python locally, Java in CI.
 
-| Case | Input | Python (executed) | Java (from source) |
+| Case | Input | Python | Java |
 | --- | --- | --- | --- |
-| `u001`, `u002` | Several named args or object keys | Minified in insertion order | `HashMap`: minified in hash order |
-| `u003` | Value integer above 2^31-1 | Accepted | `Integer.parseInt` fails |
-| `u005` | Timestamp above 2^63-1 | Accepted | `Long.parseLong` fails |
-| `u006` | TTL above 2^31-1 | Accepted | `Integer.parseInt` fails |
-| `u004` | `10000000000000000000000.0` | Minified as `1e+22`, which does not parse | `Double.toString` gives `1.0E22`, which does not parse |
+| `u001`, `u002` | `DO f(b=1, a=2)` and the same as an object | Minified in insertion order: `b=1,a=2` | Minified in `HashMap` order: `a=2,b=1` |
+| `u013` | `DO f(zeta=1, alpha=2, mid=3)` | Insertion order | The same order, by coincidence of hash buckets |
+| `u003` | Value integer above 2^31-1 | Accepted | Parse error |
+| `u005` | Timestamp above 2^63-1 | Accepted | Parse error |
+| `u006` | TTL above 2^31-1 | Accepted | Parse error |
+| `u004` | `10000000000000000000000.0` | Minified as `1e+22`, which does not parse | Minified as `1.0E22`, which does not parse |
 | `u007`, `u008`, `u009` | Literal `true` or `null` as a query or condition | Minified as `True` / `None`, which re-parse as paths | Minified as `true` / `null` |
+| `u010`, `u011`, `u012` | Lists, parentheses or `IF` nested 3000 deep | Parse error (interpreter recursion limit) | **Uncaught `StackOverflowError`** |
 | `e200` | `true==1` | true (bool is a number) | false |
 | `e201` | `flag>0` with a boolean | true | error |
-| `e202` | `1/0` | error | null |
-| `e203` | Integer literal above 2^31-1 in an expression | Evaluated | parse failure |
+| `e203` | Integer literal above 2^31-1 in an expression | Evaluated | error |
+| `e204` | Parentheses nested 3000 deep in the evaluator | error | **Uncaught `StackOverflowError`** |
 
-The first row matters most for the Rust port: the minified form is the
-wire format, and today it is not deterministic across implementations for
-any message with two or more named arguments or object keys.
+Three of these matter most.
+
+- **The wire form is not deterministic across implementations** (`u001`,
+  `u002`). The minified form is the wire format. `u013` shows why this is
+  easy to miss: an input can agree by accident.
+- **Java can be crashed by a 6 KB message** (`u010` to `u012`, `e204`).
+  `SAGMessageParser.parse` and `ExpressionEvaluator.evaluate` catch
+  `Exception`; `StackOverflowError` is an `Error` and escapes. Any Java
+  service that parses untrusted SAG can have the handling thread killed by
+  one message. Python reports a parse error only because the interpreter's
+  recursion limit happens to trip first. Neither implementation has a
+  stated nesting limit.
+- **Reading the source was not enough.** Two predictions made from the Java
+  source were wrong and were corrected by running it: division by zero is
+  an error in Java too (now the normative case `e015`), and the first
+  named-argument case chose keys whose hash order matched insertion order.
+
+## Stress testing
+
+Chaos-style checks run against this change, all on 2026-12-01.
+
+| Attack | Scope | Result |
+| --- | --- | --- |
+| Mutated and generated messages thrown at the Python parser, minifier and guardrail | 5,045 inputs | No exception other than `SAGParseException`. 203 inputs parsed; every round-trip failure among them is one already in the corpus (`b019`, `u004`, `u007`). |
+| Random expressions thrown at the Python evaluator | 5,000 inputs | No exception other than `SAGParseException` |
+| Deep nesting and very large inputs | Depths 50 to 5000; up to 2 MB | Python: recursion limit near depth 200 to 400, reported as a parse error. Java: `StackOverflowError` at depth 3000. Parsing is linear but slow in Python: 40,000 statements take about 3 seconds. |
+| Every asserted expectation in the corpus corrupted, one at a time | 327 corruptions | The Python runner rejected all 327 |
+| Runner self-tests with damaged cases | 7 per language | Both runners fail as required; these now run in CI |
+
+The fuzzing was Python-only and is not in CI. It found no new hazard,
+which is weak evidence that the hazard list is complete for inputs of this
+shape, and no evidence about Java beyond the corpus.
 
 ## Parser decision for the Rust port
 
@@ -189,14 +219,23 @@ is written.
 | Does the legacy Rust profile reproduce `True` / `None` (`u007` to `u009`)? | It is a Python-only fault. Matching Java (`true` / `null`) is correct and breaks nothing that parses today. |
 | Integer width for values, timestamps and TTL | Python is unbounded, Java is 32 or 64 bit. Rust needs a stated width and a stated error. |
 | Does the Rust evaluator strip whitespace inside string literals (`e100`)? | Both implementations do. It is tagged bug-compatible, so legacy must and strict must not. |
+| What are the limits on message size and nesting depth? | Neither implementation states one, and Java crashes without one (`u010` to `u012`). The Rust parser needs explicit limits and a defined error for exceeding them, in both profiles. |
+
+## Not fixed here
+
+This change records the Java crash and the ordering difference; it does
+not fix them. Both are defects in the shipped 1.2.x implementations and
+belong in their own changes: a nesting limit (or a `StackOverflowError`
+guard) in the Java parser and evaluator, and an insertion-ordered map in
+the Java visitor.
 
 ## M0 exit criteria
 
 | Criterion | State |
 | --- | --- |
-| Tagged corpus at the 1.2.3 baseline | Done: 96 cases (65 parse, 23 expression, 8 guardrail) |
+| Tagged corpus at the 1.2.3 baseline | Done: 101 cases (69 parse, 24 expression, 8 guardrail); 54 normative, 30 bug-compatible, 17 undefined |
 | Corpus passes on Python | Done, executed |
-| Corpus passes on Java | Done: 97 tests pass in the Maven workflow on pull request #15 |
+| Corpus passes on Java | Done: the corpus tests pass in the Maven workflow on pull request #15, including seven self-tests that require the runner to fail on damaged cases |
 | Every porting hazard has a tagged case | Done |
 | Grammar and module inventory | This document |
 | Cargo workspace and CI | Done; the `no_std` build of the core crates passes in CI |

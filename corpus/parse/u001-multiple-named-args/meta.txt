@@ -1,4 +1,4 @@
 tag: undefined
 expect: unspecified
 baseline: 1.2.3
-note: Java stores named args in a HashMap; minified order differs from Python's insertion order.
+note: Java stores named args in a HashMap and minifies in hash order (a, b); Python minifies in insertion order (b, a).
