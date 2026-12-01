@@ -16,7 +16,7 @@ not by what the reference implementation happens to do.
 | --- | --- | --- |
 | `normative` | Correct behaviour. All implementations must agree. | Assert. |
 | `bug-compatible` | Wrong or surprising, but relied on. Rust matches it in the legacy profile only; the strict profile rejects it. | Assert. |
-| `undefined` | Implementations differ, or the output is unusable. Rust rejects the input. | Execute, assert nothing. |
+| `undefined` | Implementations differ, or the output is unusable. Rust rejects the input. | Execute, assert nothing. The Java runner prints a `CORPUS-OBSERVED` line with what it saw, including errors that are not parse errors. |
 
 ## Layout
 
@@ -108,6 +108,14 @@ new `normative` case must be reviewed by a person before it is committed:
 the builder records what the reference does, and only review decides
 whether that is correct. CI rebuilds the corpus and fails if the committed
 files differ.
+
+## Can the runners fail?
+
+Yes, and it is tested. Each runner has self-tests that copy a real case,
+damage one expectation and require a failure: a wrong AST, a wrong minified
+form, a wrong round-trip claim, a wrong expression result, a wrong
+guardrail verdict, an input that should have been rejected and one that
+should have parsed.
 
 ## Runners
 

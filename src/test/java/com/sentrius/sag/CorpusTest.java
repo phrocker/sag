@@ -10,9 +10,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
@@ -43,7 +45,7 @@ class CorpusTest {
             } else if (ch == '\\') {
                 sb.append("\\\\");
             } else if (ch < 0x20) {
-                sb.append(String.format("\\u%04x", (int) ch));
+                sb.append(String.format(Locale.ROOT, "\\u%04x", (int) ch));
             } else {
                 sb.append(ch);
             }
@@ -61,7 +63,7 @@ class CorpusTest {
         }
         if (v instanceof Double || v instanceof Float) {
             long bits = Double.doubleToLongBits(((Number) v).doubleValue());
-            return "{\"$f64\":\"" + String.format("%016x", bits) + "\"}";
+            return "{\"$f64\":\"" + String.format(Locale.ROOT, "%016x", bits) + "\"}";
         }
         if (v instanceof Number) {
             return v.toString();
@@ -244,6 +246,15 @@ class CorpusTest {
         return ctx;
     }
 
+    private static String oneLine(String s) {
+        String flat = s.replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n");
+        return flat.length() > 160 ? flat.substring(0, 160) + "..." : flat;
+    }
+
+    private static void report(Path caseDir, String observed) {
+        System.out.println("CORPUS-OBSERVED java " + caseDir.getFileName() + " " + observed);
+    }
+
     private static List<Path> cases(String kind) throws IOException {
         try (Stream<Path> stream = Files.list(CORPUS.resolve(kind))) {
             return stream.filter(Files::isDirectory).sorted().collect(Collectors.toList());
@@ -273,11 +284,18 @@ class CorpusTest {
         String text = read(caseDir.resolve("input.sag"));
 
         if ("undefined".equals(meta.get("tag"))) {
+            // Nothing is asserted. The outcome is printed so that a CI log
+            // records what this implementation does, including errors that
+            // are not SAGParseException.
+            String observed;
             try {
-                SAGMessageParser.parse(text);
-            } catch (SAGParseException ignored) {
-                // outcome is not asserted for undefined cases
+                observed = "ok " + oneLine(MessageMinifier.toMinifiedString(SAGMessageParser.parse(text)));
+            } catch (SAGParseException e) {
+                observed = "SAGParseException";
+            } catch (Throwable t) {
+                observed = "UNCAUGHT " + t.getClass().getName();
             }
+            report(caseDir, observed);
             return;
         }
 
@@ -323,15 +341,24 @@ class CorpusTest {
         String expr = read(caseDir.resolve("expr.txt"));
         MapContext ctx = context(caseDir);
 
+        if ("undefined".equals(meta.get("tag"))) {
+            String observed;
+            try {
+                observed = "ok " + canonValue(ExpressionEvaluator.evaluate(expr, ctx));
+            } catch (SAGParseException e) {
+                observed = "error";
+            } catch (Throwable t) {
+                observed = "UNCAUGHT " + t.getClass().getName();
+            }
+            report(caseDir, observed);
+            return;
+        }
+
         String result;
         try {
             result = canonValue(ExpressionEvaluator.evaluate(expr, ctx));
         } catch (SAGParseException e) {
             result = "error";
-        }
-
-        if ("undefined".equals(meta.get("tag"))) {
-            return;
         }
         assertEquals(read(caseDir.resolve("expected.txt")), result + "\n");
     }
@@ -356,5 +383,79 @@ class CorpusTest {
             return;
         }
         assertEquals(read(caseDir.resolve("expected.txt")), result + "\n");
+    }
+
+    // ---- the runner must be able to fail ----
+    //
+    // A corpus that is green is only evidence if a wrong expectation turns it
+    // red. Each test copies a real case, damages one expectation, and
+    // requires the runner to object.
+
+    private interface Edit {
+        String apply(String old);
+    }
+
+    private static Path damaged(String kind, String caseId, String file, Edit edit) throws IOException {
+        Path copy = Files.createTempDirectory("sag-corpus-").resolve(caseId);
+        Files.createDirectories(copy);
+        try (Stream<Path> files = Files.list(CORPUS.resolve(kind).resolve(caseId))) {
+            for (Path f : files.collect(Collectors.toList())) {
+                Files.copy(f, copy.resolve(f.getFileName()), StandardCopyOption.REPLACE_EXISTING);
+            }
+        }
+        Path target = copy.resolve(file);
+        Files.write(target, edit.apply(read(target)).getBytes(StandardCharsets.UTF_8));
+        return copy;
+    }
+
+    @Test
+    void runnerDetectsAWrongAst() throws IOException {
+        Path c = damaged("parse", "p004-positional-scalars", "expected.ast.json", old -> old.replace("42", "43"));
+        assertThrows(AssertionError.class, () -> runParse(c));
+    }
+
+    @Test
+    void runnerDetectsAWrongMinifiedForm() throws IOException {
+        Path c = damaged("parse", "p005-named-arg", "expected.min.sag", old -> old + " ");
+        assertThrows(AssertionError.class, () -> runParse(c));
+    }
+
+    @Test
+    void runnerDetectsAWrongRoundtripClaim() throws IOException {
+        Path c = damaged("parse", "b019-query-string-literal", "meta.txt",
+            old -> old.replace("roundtrip: unparseable", "roundtrip: stable"));
+        assertThrows(AssertionError.class, () -> runParse(c));
+    }
+
+    @Test
+    void runnerDetectsAnInputThatShouldHaveBeenRejected() throws IOException {
+        Path c = damaged("parse", "p100-no-header", "input.sag", old -> "H v 1 id=m1 src=a dst=b ts=1\nDO start()");
+        assertThrows(AssertionError.class, () -> runParse(c));
+    }
+
+    @Test
+    void runnerDetectsAnInputThatShouldHaveParsed() throws IOException {
+        Path c = damaged("parse", "p001-minimal-action", "input.sag", old -> "DO start()");
+        assertThrows(AssertionError.class, () -> runParse(c));
+    }
+
+    @Test
+    void runnerDetectsAWrongExpressionResult() throws IOException {
+        Path c = damaged("expr", "e005-path-compare", "expected.txt", old -> "false\n");
+        assertThrows(AssertionError.class, () -> runExpr(c));
+    }
+
+    @Test
+    void runnerDetectsAWrongGuardrailVerdict() throws IOException {
+        Path c = damaged("guardrail", "g002-expr-false", "expected.txt", old -> "valid\n");
+        assertThrows(AssertionError.class, () -> runGuardrail(c));
+    }
+
+    @Test
+    void floatCanonicalFormIsBitExact() {
+        assertEquals("{\"$f64\":\"3ff8000000000000\"}", canonValue(1.5));
+        assertNotEquals(canonValue(0.1 + 0.2), canonValue(0.3));
+        assertNotEquals(canonValue(1), canonValue(1.0));
+        assertEquals("true", canonValue(Boolean.TRUE));
     }
 }
