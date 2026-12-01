@@ -6,11 +6,12 @@ which porting hazards were confirmed, and the parser decision for the Rust
 port.
 
 Everything in the "Confirmed by execution" sections was run against the
-Python implementation. **Nothing here was run against Java**: the build
-environment used for this inventory could not reach Maven Central, so the
-Java implementation was read, not executed. Statements about Java are
-marked "from source". The Java corpus runner in this change is what turns
-them into executed facts, in CI.
+Python implementation while this inventory was written. Java could not be
+built in that environment, so statements about Java's behaviour on
+`undefined` cases are marked "from source" and are not asserted by any
+test. The `normative` and `bug-compatible` cases are asserted on Java: the
+Java corpus runner passed all 97 tests on its first CI run, on pull
+request #15.
 
 ## Baseline
 
@@ -24,7 +25,7 @@ them into executed facts, in CI.
 | Grammar | `src/main/antlr4/SAG.g4`, 114 lines, 39 parser rules, 9 lexer rules |
 | ANTLR | Java builds with 4.13.2. Python pins the 4.13.2 runtime in `pyproject.toml`, but the Makefile and CI generate with, and CI installs, 4.13.1. |
 | Python tests | 518 before this change; the README said 346 |
-| Java tests | 156 test annotations, from source; the README said 146 |
+| Java tests | 179 before this change (276 with the 97 corpus tests, from the CI run on pull request #15); the README said 146 |
 
 Two things to settle outside this change:
 
@@ -195,10 +196,10 @@ is written.
 | --- | --- |
 | Tagged corpus at the 1.2.3 baseline | Done: 96 cases (65 parse, 23 expression, 8 guardrail) |
 | Corpus passes on Python | Done, executed |
-| Corpus passes on Java | **Not verified.** The runner is written and type-checks against the model classes, but it has not been run. It runs in the Maven workflow. |
+| Corpus passes on Java | Done: 97 tests pass in the Maven workflow on pull request #15 |
 | Every porting hazard has a tagged case | Done |
 | Grammar and module inventory | This document |
-| Cargo workspace and CI | Done; the `no_std` target build runs in CI only |
+| Cargo workspace and CI | Done; the `no_std` build of the core crates passes in CI |
 | Root LICENSE | Added (MIT) |
 | README claims corrected | Done |
 | Parser approach confirmed | Done, above |
