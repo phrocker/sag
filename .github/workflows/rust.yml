@@ -13,13 +13,14 @@ jobs:
       contents: read
 
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: Set up Rust
+      # The toolchain version and components come from rust-toolchain.toml.
       run: |
-        rustup toolchain install stable --profile minimal --component rustfmt,clippy
-        rustup default stable
+        rustup show active-toolchain || rustup toolchain install
         rustup target add thumbv7em-none-eabi
+        rustc --version
 
     - name: Format
       run: cargo fmt --all -- --check
