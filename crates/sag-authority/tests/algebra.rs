@@ -248,10 +248,45 @@ fn empty_constraints_are_normalized() {
     let b = Constraint::any()
         .with("q", Atom::empty())
         .with("p", Atom::equals(1));
-    assert_eq!(a, Constraint::Empty);
-    assert_eq!(b, Constraint::Empty);
+    assert_eq!(a, Constraint::empty());
+    assert_eq!(b, Constraint::empty());
     assert!(a.le(&Constraint::any()));
     assert!(!Constraint::any().le(&a));
+}
+
+#[test]
+fn every_way_of_building_an_empty_constraint_gives_the_same_value() {
+    // Found by the chaos tests: a constraint holding an inverted range used
+    // to admit nothing without being equal to, or below, the empty
+    // constraint. The representation is now private and normalized.
+    let inverted = Constraint::any().with("p", Atom::Range { lo: 5, hi: -5 });
+    let empty_set = Constraint::any().with("p", Atom::empty());
+    let disjoint = Constraint::any()
+        .with("p", Atom::prefix("a"))
+        .with("p", Atom::prefix("b"));
+    for c in [&inverted, &empty_set, &disjoint] {
+        assert_eq!(*c, Constraint::empty());
+        assert!(c.is_empty());
+        assert!(c.atoms().is_none());
+        assert!(c.le(&Constraint::empty()));
+    }
+    assert!(
+        Constraint::empty().with("p", Atom::range(0, 1)).is_empty(),
+        "empty stays empty"
+    );
+}
+
+#[test]
+fn range_bounds_are_inclusive() {
+    let r = Atom::range(2, 5);
+    assert!(r.contains(&Value::Int(2)) && r.contains(&Value::Int(5)));
+    assert!(!r.contains(&Value::Int(1)) && !r.contains(&Value::Int(6)));
+    assert!(
+        !r.contains(&Value::from("3")),
+        "a string is not in an integer range"
+    );
+    let edge = Atom::range(i64::MIN, i64::MAX);
+    assert!(edge.contains(&Value::Int(i64::MIN)) && edge.contains(&Value::Int(i64::MAX)));
 }
 
 #[test]
@@ -372,6 +407,61 @@ fn no_chain_of_meets_exceeds_any_ancestor() {
 }
 
 #[test]
+fn a_wider_constraint_is_not_below_a_narrower_one() {
+    let wide = Privilege::new("Ledger", "append", Constraint::any(), []).unwrap();
+    let narrow = Privilege::new(
+        "Ledger",
+        "append",
+        Constraint::any().with("account", Atom::equals("acct-7")),
+        [],
+    )
+    .unwrap();
+    assert!(narrow.le(&wide));
+    assert!(
+        !wide.le(&narrow),
+        "same gates and target, wider constraint: must not be below"
+    );
+}
+
+#[test]
+fn privileges_meet_exactly_when_their_constraints_overlap() {
+    for a in &privileges() {
+        for b in &privileges() {
+            let overlap = !a.constraint().meet(b.constraint()).is_empty();
+            match a.meet(b) {
+                Some(m) => {
+                    assert!(
+                        overlap,
+                        "meet produced a privilege from disjoint constraints"
+                    );
+                    assert!(
+                        !m.constraint().is_empty(),
+                        "a privilege must never hold an empty constraint"
+                    );
+                }
+                None => assert!(
+                    !overlap,
+                    "meet dropped a privilege whose constraints overlap"
+                ),
+            }
+        }
+    }
+}
+
+#[test]
+fn covers_checks_resource_operation_and_constraint() {
+    let p = Privilege::new("Ledger", "append", accounts(), []).unwrap();
+    assert!(p.covers(&append("acct-7")));
+    assert!(!p.covers(&append("acct-1")), "outside the constraint");
+    let mut other_op = append("acct-7");
+    other_op.operation = "read".into();
+    assert!(!p.covers(&other_op), "different operation");
+    let mut other_resource = append("acct-7");
+    other_resource.resource = "Model".into();
+    assert!(!p.covers(&other_resource), "different resource");
+}
+
+#[test]
 fn privileges_for_different_targets_do_not_meet() {
     let read = Privilege::new("Ledger", "read", Constraint::any(), []).unwrap();
     let append = Privilege::new("Ledger", "append", Constraint::any(), []).unwrap();
@@ -381,7 +471,7 @@ fn privileges_for_different_targets_do_not_meet() {
 
 #[test]
 fn a_privilege_cannot_be_built_with_an_empty_constraint() {
-    assert!(Privilege::new("Ledger", "read", Constraint::Empty, []).is_none());
+    assert!(Privilege::new("Ledger", "read", Constraint::empty(), []).is_none());
 }
 
 // ---- authority sets: the RFC-0001 ledger example ----
@@ -516,6 +606,20 @@ fn a_forward_may_add_a_gate() {
     let at_writer = origin_grant().meet(&carry);
     let gates = Authority::admissible(&at_writer, &writer_invoke(), &append("acct-9")).unwrap();
     assert_eq!(gates.len(), 2);
+}
+
+#[test]
+fn an_authority_with_an_extra_target_is_not_below_one_without_it() {
+    let read_only =
+        Authority::from_privileges([Privilege::new("Ledger", "read", accounts(), []).unwrap()])
+            .unwrap();
+    assert!(read_only.le(&origin_grant()));
+    assert!(
+        !origin_grant().le(&read_only),
+        "append and model access are not below read-only"
+    );
+    assert!(Authority::none().le(&read_only));
+    assert!(!read_only.le(&Authority::none()));
 }
 
 #[test]

@@ -27,6 +27,14 @@
 //! pair that is in fact a subset, and it never returns `true` for a pair that
 //! is not.
 //!
+//! # What the algebra does not do
+//!
+//! Values are compared as raw integers and raw strings. A string prefix is a
+//! byte prefix: it does not resolve `..`, normalize Unicode or fold case.
+//! There are no floating-point constraints. An action argument that no
+//! constraint mentions is unconstrained; rejecting unknown parameters is the
+//! job of the typed resource interface, not of this crate.
+//!
 //! Status: algebra implemented. Nothing in this crate grants, stores or
 //! checks authority at runtime; that is `sag-model` and `sag-runtime`.
 

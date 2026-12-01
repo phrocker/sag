@@ -50,8 +50,8 @@ pub struct Action {
 /// The right to perform an operation on a resource, within a constraint,
 /// once every gate is satisfied.
 ///
-/// A privilege never has an empty constraint: constructors and [`meet`]
-/// return `None` instead.
+/// A privilege never has an empty constraint: [`Privilege::new`] and [`meet`]
+/// return `None` instead, and [`Constraint`] cannot hold an empty atom.
 ///
 /// [`meet`]: Privilege::meet
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

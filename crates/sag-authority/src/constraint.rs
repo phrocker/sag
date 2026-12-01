@@ -22,6 +22,13 @@ pub enum Atom {
         hi: i64,
     },
     /// The value is a string that starts with this prefix.
+    ///
+    /// This is a byte prefix and nothing more. It does not understand paths:
+    /// `team/x/` admits `team/x/../../secret`. It does not normalize Unicode:
+    /// canonically equivalent strings with different bytes are different
+    /// values. A resource that interprets a constrained value (as a path, a
+    /// URL, a case-insensitive name) must reject or canonicalize it before
+    /// authorization, and must act on exactly the bytes that were authorized.
     Prefix(String),
 }
 
@@ -132,53 +139,73 @@ impl Atom {
 
 /// A conjunction of atoms, at most one per parameter.
 ///
-/// A parameter with no atom is unconstrained. A constraint in which any atom
-/// is empty is normalized to [`Constraint::Empty`], so two constraints that
-/// admit nothing are always equal.
+/// A parameter with no atom is unconstrained. The representation is private
+/// so that every value is normalized: no stored atom is empty, and all
+/// constraints that admit nothing are the one value [`Constraint::empty`].
+/// The order and the meet rely on that, so it is enforced by construction
+/// and not left to callers.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Constraint {
+pub struct Constraint(Repr);
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Repr {
     /// No action satisfies this constraint.
     Empty,
-    /// Every listed parameter must satisfy its atom.
+    /// Every listed parameter must satisfy its atom. No atom is empty.
     All(BTreeMap<String, Atom>),
 }
 
 impl Constraint {
     /// The constraint every action satisfies.
     pub fn any() -> Self {
-        Constraint::All(BTreeMap::new())
+        Constraint(Repr::All(BTreeMap::new()))
+    }
+
+    /// The constraint no action satisfies.
+    pub fn empty() -> Self {
+        Constraint(Repr::Empty)
     }
 
     /// Adds an atom for `param`, meeting it with any atom already present.
+    /// If the result admits nothing, the whole constraint becomes empty.
     #[must_use]
     pub fn with(self, param: &str, atom: Atom) -> Self {
-        match self {
-            Constraint::Empty => Constraint::Empty,
-            Constraint::All(mut atoms) => {
+        match self.0 {
+            Repr::Empty => Constraint::empty(),
+            Repr::All(mut atoms) => {
                 let merged = match atoms.get(param) {
                     Some(existing) => existing.meet(&atom),
                     None => atom,
                 };
                 if merged.is_empty() {
-                    return Constraint::Empty;
+                    return Constraint::empty();
                 }
                 atoms.insert(String::from(param), merged);
-                Constraint::All(atoms)
+                Constraint(Repr::All(atoms))
             }
         }
     }
 
     /// Whether no action satisfies this constraint.
     pub fn is_empty(&self) -> bool {
-        matches!(self, Constraint::Empty)
+        matches!(self.0, Repr::Empty)
+    }
+
+    /// The constrained parameters and their atoms, ordered by parameter
+    /// name, or `None` if the constraint is empty. No yielded atom is empty.
+    pub fn atoms(&self) -> Option<impl Iterator<Item = (&str, &Atom)>> {
+        match &self.0 {
+            Repr::Empty => None,
+            Repr::All(atoms) => Some(atoms.iter().map(|(k, v)| (k.as_str(), v))),
+        }
     }
 
     /// Whether the given arguments satisfy this constraint. A constrained
     /// parameter that is absent from `args` does not satisfy it.
     pub fn contains(&self, args: &BTreeMap<String, Value>) -> bool {
-        match self {
-            Constraint::Empty => false,
-            Constraint::All(atoms) => atoms
+        match &self.0 {
+            Repr::Empty => false,
+            Repr::All(atoms) => atoms
                 .iter()
                 .all(|(param, atom)| args.get(param).is_some_and(|v| atom.contains(v))),
         }
@@ -186,10 +213,10 @@ impl Constraint {
 
     /// The constraint satisfied by exactly the actions that satisfy both.
     pub fn meet(&self, other: &Constraint) -> Constraint {
-        match (self, other) {
-            (Constraint::Empty, _) | (_, Constraint::Empty) => Constraint::Empty,
-            (Constraint::All(a), Constraint::All(b)) => {
-                let mut out = Constraint::All(a.clone());
+        match (&self.0, &other.0) {
+            (Repr::Empty, _) | (_, Repr::Empty) => Constraint::empty(),
+            (Repr::All(a), Repr::All(b)) => {
+                let mut out = Constraint(Repr::All(a.clone()));
                 for (param, atom) in b {
                     out = out.with(param, atom.clone());
                 }
@@ -201,10 +228,10 @@ impl Constraint {
     /// Sound subset test: `true` only if every action satisfying `self`
     /// satisfies `other`.
     pub fn le(&self, other: &Constraint) -> bool {
-        match (self, other) {
-            (Constraint::Empty, _) => true,
-            (_, Constraint::Empty) => false,
-            (Constraint::All(a), Constraint::All(b)) => b
+        match (&self.0, &other.0) {
+            (Repr::Empty, _) => true,
+            (_, Repr::Empty) => false,
+            (Repr::All(a), Repr::All(b)) => b
                 .iter()
                 .all(|(param, theirs)| a.get(param).is_some_and(|ours| ours.le(theirs))),
         }

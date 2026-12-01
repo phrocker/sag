@@ -36,3 +36,21 @@ jobs:
 
     - name: Core crates build without std
       run: cargo build -p sag-authority -p sag-ir -p sag-model --target thumbv7em-none-eabi
+
+  mutation:
+    # Applies deliberate faults to the authority algebra and requires the
+    # tests to catch every one. See scripts/mutation_test_authority.py.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up Rust
+      run: |
+        rustup show active-toolchain || rustup toolchain install
+        rustc --version
+
+    - name: Mutation testing of sag-authority
+      run: python3 scripts/mutation_test_authority.py
