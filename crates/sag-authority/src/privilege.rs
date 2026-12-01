@@ -54,7 +54,7 @@ pub struct Action {
 /// return `None` instead, and [`Constraint`] cannot hold an empty atom.
 ///
 /// [`meet`]: Privilege::meet
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Privilege {
     resource: ResourceId,
     operation: OperationId,

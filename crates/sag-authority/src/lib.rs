@@ -27,6 +27,13 @@
 //! pair that is in fact a subset, and it never returns `true` for a pair that
 //! is not.
 //!
+//! # No comparison operators
+//!
+//! [`Atom`], [`Constraint`], [`Privilege`] and [`Authority`] deliberately do
+//! not implement `PartialOrd`. A derived ordering would compare field by
+//! field and have nothing to do with authority, and `a <= b` would compile
+//! and silently mean the wrong thing. The authority order is spelled `le`.
+//!
 //! # What the algebra does not do
 //!
 //! Values are compared as raw integers and raw strings. A string prefix is a

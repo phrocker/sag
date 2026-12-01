@@ -10,7 +10,7 @@ use crate::value::Value;
 /// These are the only atom kinds accepted in v0 (RFC-0001 section 5).
 /// Equality is a one-element [`Atom::Set`]. The empty set is the canonical
 /// form of "no value satisfies this".
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Atom {
     /// The value is one of a finite set.
     Set(BTreeSet<Value>),
@@ -144,10 +144,10 @@ impl Atom {
 /// constraints that admit nothing are the one value [`Constraint::empty`].
 /// The order and the meet rely on that, so it is enforced by construction
 /// and not left to callers.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Constraint(Repr);
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Repr {
     /// No action satisfies this constraint.
     Empty,

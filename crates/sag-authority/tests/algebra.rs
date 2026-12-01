@@ -632,3 +632,22 @@ fn authority_meet_is_pointwise_and_below_both() {
     assert_eq!(m, b.meet(&a));
     assert_eq!(m.meet(&m), m);
 }
+
+// ---- the authority order has exactly one spelling ----
+
+/// Compile-time check that a type has no `PartialOrd`, so `a <= b` cannot be
+/// written by mistake for `a.le(&b)`. If someone adds the derive, the two
+/// blanket impls below overlap for that type and this file stops compiling.
+trait NoComparisonOperators<Marker> {
+    fn check() {}
+}
+impl<T: ?Sized> NoComparisonOperators<()> for T {}
+impl<T: ?Sized + PartialOrd> NoComparisonOperators<u8> for T {}
+
+#[test]
+fn authority_types_have_no_comparison_operators() {
+    <Atom as NoComparisonOperators<_>>::check();
+    <Constraint as NoComparisonOperators<_>>::check();
+    <Privilege as NoComparisonOperators<_>>::check();
+    <Authority as NoComparisonOperators<_>>::check();
+}
