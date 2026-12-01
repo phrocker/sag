@@ -1,0 +1,3 @@
+# Maven owns target/ at the repository root; keep Cargo output separate.
+[build]
+target-dir = "target-cargo"

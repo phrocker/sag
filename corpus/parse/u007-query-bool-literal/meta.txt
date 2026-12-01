@@ -1,0 +1,4 @@
+tag: undefined
+expect: unspecified
+baseline: 1.2.3
+note: Python minifies the literal as True, which re-parses as a path; Java writes true.

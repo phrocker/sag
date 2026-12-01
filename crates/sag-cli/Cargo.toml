@@ -1,0 +1,21 @@
+[package]
+name = "sag-cli"
+description = "The sagc command line tool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "sagc"
+path = "src/main.rs"
+
+[dependencies]
+sag-compiler.workspace = true
+sag-protocol.workspace = true

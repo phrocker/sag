@@ -1,0 +1,4 @@
+tag: undefined
+expect: unspecified
+baseline: 1.2.3
+note: Python returns true; Java raises because Boolean is not a Number.

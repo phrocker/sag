@@ -1,0 +1,5 @@
+tag: bug-compatible
+expect: ok
+baseline: 1.2.3
+note: A string reason and an expression reason are the same AST value.
+roundtrip: stable

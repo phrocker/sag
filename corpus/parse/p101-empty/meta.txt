@@ -1,0 +1,4 @@
+tag: normative
+expect: error
+baseline: 1.2.3
+note: Empty input.

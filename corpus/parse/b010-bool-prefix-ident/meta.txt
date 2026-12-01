@@ -1,0 +1,5 @@
+tag: bug-compatible
+expect: ok
+baseline: 1.2.3
+note: Longest match: an identifier that starts with a keyword.
+roundtrip: stable

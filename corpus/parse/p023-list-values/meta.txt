@@ -1,0 +1,5 @@
+tag: normative
+expect: ok
+baseline: 1.2.3
+note: Lists and nested lists.
+roundtrip: stable

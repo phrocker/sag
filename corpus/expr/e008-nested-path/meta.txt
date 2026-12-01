@@ -1,0 +1,4 @@
+tag: normative
+expect: ok
+baseline: 1.2.3
+note: Dotted path into a nested context.

@@ -44,3 +44,9 @@ jobs:
     - name: Run tests
       working-directory: python-sag
       run: python -m pytest tests/ -v
+
+    - name: Corpus matches the reference
+      run: |
+        python corpus/tools/build_corpus.py
+        git status --porcelain -- corpus
+        test -z "$(git status --porcelain -- corpus)"

@@ -1,0 +1,4 @@
+tag: bug-compatible
+expect: ok
+baseline: 1.2.3
+note: After whitespace stripping, balance-1 is one identifier and looks up a missing path.

@@ -1,0 +1,5 @@
+tag: normative
+expect: ok
+baseline: 1.2.3
+note: Control statement with both branches.
+roundtrip: stable

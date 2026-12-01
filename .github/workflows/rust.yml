@@ -1,0 +1,37 @@
+name: Rust CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  workspace:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Set up Rust
+      run: |
+        rustup toolchain install stable --profile minimal --component rustfmt,clippy
+        rustup default stable
+        rustup target add thumbv7em-none-eabi
+
+    - name: Format
+      run: cargo fmt --all -- --check
+
+    - name: Clippy
+      run: cargo clippy --workspace --all-targets -- -D warnings
+
+    - name: Test
+      run: cargo test --workspace
+
+    - name: Crate boundaries
+      run: python3 scripts/check_crate_boundaries.py
+
+    - name: Core crates build without std
+      run: cargo build -p sag-authority -p sag-ir -p sag-model --target thumbv7em-none-eabi

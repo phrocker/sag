@@ -1,0 +1,4 @@
+tag: bug-compatible
+expect: error
+baseline: 1.2.3
+note: 'v' is a literal token and cannot be a bare identifier.

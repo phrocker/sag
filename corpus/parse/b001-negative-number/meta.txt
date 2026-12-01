@@ -1,0 +1,4 @@
+tag: bug-compatible
+expect: error
+baseline: 1.2.3
+note: Numbers have no sign.

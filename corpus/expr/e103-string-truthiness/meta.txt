@@ -1,0 +1,4 @@
+tag: bug-compatible
+expect: ok
+baseline: 1.2.3
+note: Non-empty strings are truthy.

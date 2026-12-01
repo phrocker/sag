@@ -1,0 +1,1 @@
+{"header":{"version":1,"id":"m1","src":"a","dst":"b","ts":1,"corr":null,"ttl":null},"statements":[{"type":"action","verb":"a","args":[],"named_args":{},"policy":null,"policy_expr":null,"priority":null,"reason":null},{"type":"query","expression":"x","constraint":null},{"type":"assert","path":"s.t","value":1}]}

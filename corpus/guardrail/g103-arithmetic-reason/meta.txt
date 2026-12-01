@@ -1,0 +1,4 @@
+tag: bug-compatible
+expect: ok
+baseline: 1.2.3
+note: An expression with no comparison or logical operator is treated as a plain string and passes.

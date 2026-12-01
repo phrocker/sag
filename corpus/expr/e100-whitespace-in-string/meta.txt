@@ -1,0 +1,4 @@
+tag: bug-compatible
+expect: ok
+baseline: 1.2.3
+note: All whitespace is stripped before parsing, including inside string literals.

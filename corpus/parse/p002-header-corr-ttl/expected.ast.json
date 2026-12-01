@@ -1,0 +1,1 @@
+{"header":{"version":1,"id":"msg1","src":"agent1","dst":"agent2","ts":1234567890,"corr":"parent1","ttl":30},"statements":[{"type":"action","verb":"start","args":[],"named_args":{},"policy":null,"policy_expr":null,"priority":null,"reason":null}]}

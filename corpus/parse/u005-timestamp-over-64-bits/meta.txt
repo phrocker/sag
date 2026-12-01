@@ -1,0 +1,4 @@
+tag: undefined
+expect: unspecified
+baseline: 1.2.3
+note: Java parses ts with Long.parseLong and fails; Python accepts.

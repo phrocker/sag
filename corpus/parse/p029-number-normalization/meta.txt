@@ -1,0 +1,5 @@
+tag: normative
+expect: ok
+baseline: 1.2.3
+note: Leading zeros and trailing fraction zeros are not preserved.
+roundtrip: stable
