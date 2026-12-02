@@ -51,7 +51,9 @@ public class SAGModelVisitor extends SAGBaseVisitor<Object> {
         String verb = verbCallCtx.IDENT().getText();
         
         List<Object> args = new ArrayList<>();
-        Map<String, Object> namedArgs = new HashMap<>();
+        // Insertion order: the minified form is the wire format and must not
+        // depend on hash buckets.
+        Map<String, Object> namedArgs = new LinkedHashMap<>();
         
         if (verbCallCtx.argList() != null) {
             for (SAGParser.ArgContext argCtx : verbCallCtx.argList().arg()) {
@@ -124,7 +126,9 @@ public class SAGModelVisitor extends SAGBaseVisitor<Object> {
     public Statement visitEventStmt(SAGParser.EventStmtContext ctx) {
         String eventName = ctx.IDENT().getText();
         List<Object> args = new ArrayList<>();
-        Map<String, Object> namedArgs = new HashMap<>();
+        // Insertion order: the minified form is the wire format and must not
+        // depend on hash buckets.
+        Map<String, Object> namedArgs = new LinkedHashMap<>();
         
         if (ctx.argList() != null) {
             for (SAGParser.ArgContext argCtx : ctx.argList().arg()) {
@@ -243,7 +247,8 @@ public class SAGModelVisitor extends SAGBaseVisitor<Object> {
 
     @Override
     public Object visitValObject(SAGParser.ValObjectContext ctx) {
-        Map<String, Object> map = new HashMap<>();
+        // Insertion order: see the note on named arguments.
+        Map<String, Object> map = new LinkedHashMap<>();
         if (ctx.object().member() != null) {
             for (SAGParser.MemberContext memberCtx : ctx.object().member()) {
                 String key = unquote(memberCtx.STRING().getText());
@@ -297,7 +302,8 @@ public class SAGModelVisitor extends SAGBaseVisitor<Object> {
 
     @SuppressWarnings("unchecked")
     private Map<String, Object> visitObjectRule(SAGParser.ObjectContext ctx) {
-        Map<String, Object> map = new HashMap<>();
+        // Insertion order: see the note on named arguments.
+        Map<String, Object> map = new LinkedHashMap<>();
         if (ctx.member() != null) {
             for (SAGParser.MemberContext memberCtx : ctx.member()) {
                 String key = unquote(memberCtx.STRING().getText());

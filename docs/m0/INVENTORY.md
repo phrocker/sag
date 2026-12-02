@@ -135,8 +135,6 @@ Tagged `undefined`. Both columns were executed: Python locally, Java in CI.
 
 | Case | Input | Python | Java |
 | --- | --- | --- | --- |
-| `u001`, `u002` | `DO f(b=1, a=2)` and the same as an object | Minified in insertion order: `b=1,a=2` | Minified in `HashMap` order: `a=2,b=1` |
-| `u013` | `DO f(zeta=1, alpha=2, mid=3)` | Insertion order | The same order, by coincidence of hash buckets |
 | `u003` | Value integer above 2^31-1 | Accepted | Parse error |
 | `u005` | Timestamp above 2^63-1 | Accepted | Parse error |
 | `u006` | TTL above 2^31-1 | Accepted | Parse error |
@@ -146,11 +144,15 @@ Tagged `undefined`. Both columns were executed: Python locally, Java in CI.
 | `e201` | `flag>0` with a boolean | true | error |
 | `e203` | Integer literal above 2^31-1 in an expression | Evaluated | error |
 
-Three of these matter most.
+Three things stood out. The first two are fixed.
 
-- **The wire form is not deterministic across implementations** (`u001`,
-  `u002`). The minified form is the wire format. `u013` shows why this is
-  easy to miss: an input can agree by accident.
+- **The wire form differed between implementations. Fixed.** At the 1.2.3
+  baseline the Java visitor kept named arguments and object keys in a
+  `HashMap`, so `DO f(b=1, a=2)` minified as `a=2,b=1` in Java and
+  `b=1,a=2` in Python. Java now uses an insertion-ordered map, and order is
+  normative (`p031` to `p035`). An earlier test input, `zeta, alpha, mid`,
+  agreed by coincidence of hash buckets, which is why agreement on one
+  input was not accepted as evidence.
 - **Java could be crashed by a 6 KB message. Fixed.** At the 1.2.3
   baseline, lists, parentheses or `IF` statements nested 3000 deep raised
   `StackOverflowError` in `SAGMessageParser.parse` and
@@ -212,11 +214,11 @@ levels: `*` `/`, then `+` `-`, then the six relational operators, then
 ## Decisions the corpus forces on M1
 
 These are not decided here. Each needs an answer before the Rust minifier
-is written.
+is written. One earlier entry is settled: named arguments and object keys
+are written in insertion order, which both implementations now do.
 
 | Question | Why it cannot be deferred |
 | --- | --- |
-| What order does the Rust minifier use for named arguments and object keys? | Java and Python already disagree (`u001`, `u002`). Insertion order matches Python and the grammar; sorted order would be canonical but matches neither. |
 | Does the legacy Rust profile reproduce `True` / `None` (`u007` to `u009`)? | It is a Python-only fault. Matching Java (`true` / `null`) is correct and breaks nothing that parses today. |
 | Integer width for values, timestamps and TTL | Python is unbounded, Java is 32 or 64 bit. Rust needs a stated width and a stated error. |
 | Does the Rust evaluator strip whitespace inside string literals (`e100`)? | Both implementations do. It is tagged bug-compatible, so legacy must and strict must not. |
@@ -226,17 +228,17 @@ is written.
 
 - The Java crash on deep nesting: `SAGMessageParser.parse` and
   `ExpressionEvaluator.evaluate` report `SAGParseException`.
-
-## Not fixed here
-
-- The Java visitor keeps named arguments and object keys in a `HashMap`,
-  so its minified form is in hash order (`u001`, `u002`).
+- Java's minified order: the visitor uses insertion-ordered maps, so Java
+  and Python produce the same wire form for named arguments and objects.
+  This changes Java's output for any message with two or more named
+  arguments or object keys whose hash order differed from the order
+  written.
 
 ## M0 exit criteria
 
 | Criterion | State |
 | --- | --- |
-| Tagged corpus at the 1.2.3 baseline | Done: 101 cases (69 parse, 24 expression, 8 guardrail); 58 normative, 30 bug-compatible, 13 undefined |
+| Tagged corpus at the 1.2.3 baseline | Done: 103 cases (71 parse, 24 expression, 8 guardrail); 63 normative, 30 bug-compatible, 10 undefined |
 | Corpus passes on Python | Done, executed |
 | Corpus passes on Java | Done: the corpus tests pass in the Maven workflow on pull request #15, including seven self-tests that require the runner to fail on damaged cases |
 | Every porting hazard has a tagged case | Done |
