@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Mutation testing for the security-critical crates.
+
+Each entry below is one deliberate fault: a flipped comparison, a dropped
+check, a union turned into an intersection. The script applies one fault at
+a time, runs the tests of the crate it belongs to, and restores the file.
+A fault the tests do not notice is a hole in the tests, and the script
+fails.
+
+It also fails if a fault no longer applies because the code it targets has
+changed. Update the entry in the same change that edits the code, so the
+list cannot quietly stop testing anything.
+
+Run from the repository root:
+    python3 scripts/mutation_test.py            # every crate
+    python3 scripts/mutation_test.py sag-ir     # one crate
+"""
+
+from __future__ import annotations
+
+import pathlib
+import subprocess
+import sys
+
+CRATES = pathlib.Path("crates")
+
+# (file under crates/, original text, mutated text, description)
+MUTANTS = [
+ ("sag-authority/src/privilege.rs", "&& self.gates.is_superset(&other.gates)", "&& self.gates.is_subset(&other.gates)", "le: gates superset -> subset"),
+ ("sag-authority/src/privilege.rs", "&& self.gates.is_superset(&other.gates)", "", "le: drop gate check"),
+ ("sag-authority/src/privilege.rs", "&& self.constraint.le(&other.constraint)", "", "le: drop constraint check"),
+ ("sag-authority/src/privilege.rs", "self.same_target(other)\n            && self.constraint", "true\n            && self.constraint", "le: drop target check"),
+ ("sag-authority/src/privilege.rs", "gates: self.gates.union(&other.gates).cloned().collect(),", "gates: self.gates.intersection(&other.gates).cloned().collect(),", "meet: gates union -> intersection"),
+ ("sag-authority/src/privilege.rs", "gates: self.gates.union(&other.gates).cloned().collect(),", "gates: self.gates.clone(),", "meet: keep only left gates"),
+ ("sag-authority/src/privilege.rs", "        if !self.same_target(other) {\n            return None;\n        }\n", "", "meet: drop target check"),
+ ("sag-authority/src/privilege.rs", "        if constraint.is_empty() {\n            return None;\n        }\n        Some(Privilege {\n            resource: self.resource.clone(),", "        Some(Privilege {\n            resource: self.resource.clone(),", "meet: keep empty constraint"),
+ ("sag-authority/src/privilege.rs", "            && self.constraint.contains(&action.args)", "", "covers: ignore constraint"),
+ ("sag-authority/src/privilege.rs", "            && self.operation == action.operation\n", "", "covers: ignore operation"),
+ ("sag-authority/src/privilege.rs", "self.resource == action.resource\n            && self.operation", "true\n            && self.operation", "covers: ignore resource"),
+ ("sag-authority/src/privilege.rs", "        if constraint.is_empty() {\n            return None;\n        }\n        Some(Privilege {\n            resource: resource.into(),", "        Some(Privilege {\n            resource: resource.into(),", "new: accept empty constraint"),
+ ("sag-authority/src/constraint.rs", "(Atom::Range { lo, hi }, Value::Int(i)) => lo <= i && i <= hi,", "(Atom::Range { lo, hi }, Value::Int(i)) => lo < i && i <= hi,", "contains: range lo exclusive"),
+ ("sag-authority/src/constraint.rs", "(Atom::Range { lo, hi }, Value::Int(i)) => lo <= i && i <= hi,", "(Atom::Range { lo, hi }, Value::Int(i)) => lo <= i && i < hi,", "contains: range hi exclusive"),
+ ("sag-authority/src/constraint.rs", "Atom::range(*a.max(c), *b.min(d))", "Atom::range(*a.min(c), *b.max(d))", "meet: range hull instead of overlap"),
+ ("sag-authority/src/constraint.rs", "Atom::range(*a.max(c), *b.min(d))", "Atom::range(*a.max(c), *b.max(d))", "meet: range wrong upper"),
+ ("sag-authority/src/constraint.rs", "(Atom::Range { lo: a, hi: b }, Atom::Range { lo: c, hi: d }) => c <= a && b <= d,", "(Atom::Range { lo: a, hi: b }, Atom::Range { lo: c, hi: d }) => c <= a,", "le: range ignores upper"),
+ ("sag-authority/src/constraint.rs", "(Atom::Range { lo: a, hi: b }, Atom::Range { lo: c, hi: d }) => c <= a && b <= d,", "(Atom::Range { lo: a, hi: b }, Atom::Range { lo: c, hi: d }) => a <= c && d <= b,", "le: range reversed"),
+ ("sag-authority/src/constraint.rs", "width <= s.len() as i128 && (*lo..=*hi).all(|i| s.contains(&Value::Int(i)))", "width <= s.len() as i128", "le: range in set skips membership"),
+ ("sag-authority/src/constraint.rs", "(Atom::Prefix(a), Atom::Prefix(b)) => a.starts_with(b.as_str()),", "(Atom::Prefix(a), Atom::Prefix(b)) => b.starts_with(a.as_str()),", "le: prefix reversed"),
+ ("sag-authority/src/constraint.rs", "                if a.starts_with(b.as_str()) {\n                    Atom::Prefix(a.clone())", "                if a.starts_with(b.as_str()) {\n                    Atom::Prefix(b.clone())", "meet: prefix keeps shorter"),
+ ("sag-authority/src/constraint.rs", "                } else {\n                    Atom::empty()\n                }\n            }\n            // An integer", "                } else {\n                    Atom::Prefix(a.clone())\n                }\n            }\n            // An integer", "meet: disjoint prefixes not empty"),
+ ("sag-authority/src/constraint.rs", "            (Atom::Range { .. }, Atom::Prefix(_)) | (Atom::Prefix(_), Atom::Range { .. }) => {\n                Atom::empty()", "            (Atom::Range { .. }, Atom::Prefix(_)) | (Atom::Prefix(_), Atom::Range { .. }) => {\n                self.clone()", "meet: range/prefix not empty"),
+ ("sag-authority/src/constraint.rs", "            (Atom::Set(a), b) => a.iter().all(|v| b.contains(v)),", "            (Atom::Set(a), b) => a.iter().any(|v| b.contains(v)),", "le: set all -> any"),
+ ("sag-authority/src/constraint.rs", "            | (Atom::Range { .. }, Atom::Prefix(_)) => false,", "            | (Atom::Range { .. }, Atom::Prefix(_)) => true,", "le: mixed kinds true"),
+ ("sag-authority/src/constraint.rs", "        if self.is_empty() {\n            return true;\n        }\n        match (self, other) {\n            (Atom::Set(a), b) => a.iter().all", "        match (self, other) {\n            (Atom::Set(a), b) => a.iter().all", "le: drop empty shortcut"),
+ ("sag-authority/src/constraint.rs", "            Atom::Range { lo, hi } => lo > hi,", "            Atom::Range { .. } => false,", "is_empty: ignore inverted range"),
+ ("sag-authority/src/constraint.rs", "                if merged.is_empty() {\n                    return Constraint::empty();\n                }\n", "", "with: skip empty normalization"),
+ ("sag-authority/src/constraint.rs", "                    Some(existing) => existing.meet(&atom),", "                    Some(_) => atom,", "with: overwrite instead of meet"),
+ ("sag-authority/src/constraint.rs", ".all(|(param, atom)| args.get(param).is_some_and(|v| atom.contains(v))),", ".all(|(param, atom)| args.get(param).is_none_or(|v| atom.contains(v))),", "contains: absent param satisfies"),
+ ("sag-authority/src/constraint.rs", "            (Repr::Empty, _) => true,\n            (_, Repr::Empty) => false,", "            (Repr::Empty, _) => true,\n            (_, Repr::Empty) => true,", "le: anything below empty"),
+ ("sag-authority/src/constraint.rs", ".all(|(param, theirs)| a.get(param).is_some_and(|ours| ours.le(theirs))),", ".all(|(param, theirs)| a.get(param).is_none_or(|ours| ours.le(theirs))),", "le: unconstrained below constrained"),
+ ("sag-authority/src/authority.rs", "            .filter(|p| p.covers(action))\n", "", "gates_for: skip covers"),
+ ("sag-authority/src/authority.rs", "        let from_invoke = invoke.gates_for(action)?;\n        Some(from_lineage.union(from_invoke).cloned().collect())", "        let from_invoke = invoke.gates_for(action)?;\n        Some(from_lineage.intersection(from_invoke).cloned().collect())", "admissible: gates intersection"),
+ ("sag-authority/src/authority.rs", "        let from_invoke = invoke.gates_for(action)?;\n        Some(from_lineage.union(from_invoke).cloned().collect())", "        Some(from_lineage.clone())", "admissible: ignore invoke side"),
+ ("sag-authority/src/authority.rs", "        let from_lineage = lineage.gates_for(action)?;\n        let from_invoke = invoke.gates_for(action)?;\n        Some(from_lineage.union(from_invoke).cloned().collect())", "        let from_invoke = invoke.gates_for(action)?;\n        let _ = lineage;\n        Some(from_invoke.clone())", "admissible: ignore lineage side"),
+ ("sag-authority/src/authority.rs", "        if self.privileges.contains_key(&key) {", "        if false && self.privileges.contains_key(&key) {", "insert: allow duplicates"),
+ ("sag-authority/src/authority.rs", "                .is_some_and(|theirs| ours.le(theirs))", "                .is_none_or(|theirs| ours.le(theirs))", "authority le: missing target counts as below"),
+ ("sag-authority/src/authority.rs", "            {\n                out.privileges.insert(key.clone(), met);\n            }", "            {\n                out.privileges.insert(key.clone(), met);\n            } else {\n                out.privileges.insert(key.clone(), ours.clone());\n            }", "authority meet: keep left-only targets"),
+ ("sag-authority/src/authority.rs", "                .and_then(|theirs| ours.meet(theirs))", "                .map(|theirs| theirs.clone())", "authority meet: take right side unmet"),
+ ("sag-authority/src/constraint.rs", "            (Repr::Empty, _) | (_, Repr::Empty) => Constraint::empty(),", "            (Repr::Empty, _) => Constraint::empty(),\n            (_, Repr::Empty) => self.clone(),", "constraint meet: empty right ignored"),
+ ("sag-authority/src/constraint.rs", "            Repr::Empty => Constraint::empty(),\n            Repr::All(mut atoms) => {", "            Repr::Empty => Constraint::any().with(param, atom),\n            Repr::All(mut atoms) => {", "with: empty revives"),
+ ("sag-authority/src/constraint.rs", "            Atom::Set(s) => s.is_empty(),", "            Atom::Set(_) => false,", "is_empty: ignore empty set"),
+ ("sag-authority/src/constraint.rs", "(Atom::Prefix(p), Value::Str(s)) => s.starts_with(p.as_str()),", "(Atom::Prefix(p), Value::Str(s)) => p.starts_with(s.as_str()),", "contains: prefix reversed"),
+ ("sag-authority/src/constraint.rs", "(Atom::Prefix(p), Value::Str(s)) => s.starts_with(p.as_str()),", "(Atom::Prefix(p), Value::Str(s)) => s.contains(p.as_str()),", "contains: prefix anywhere"),
+ # ---- sag-ir: every validation check must be load-bearing ----
+ ("sag-ir/src/validate.rs", "if self.n.schema != SCHEMA_VERSION {", "if false {", "validate: skip schema check"),
+ ("sag-ir/src/validate.rs", "if !self.n.principals.contains_key(p) {", "if false {", "validate: unknown principal accepted"),
+ ("sag-ir/src/validate.rs", "if !self.n.labels.confidentiality.iter().any(|l| l == label) {", "if false {", "validate: unknown confidentiality label accepted"),
+ ("sag-ir/src/validate.rs", "if !self.n.labels.integrity.iter().any(|l| l == label) {", "if false {", "validate: unknown integrity label accepted"),
+ ("sag-ir/src/validate.rs", "if !self.n.gates.contains_key(g) {", "if false {", "validate: unknown gate accepted"),
+ ("sag-ir/src/validate.rs", "Some(res) if !res.operations.contains_key(o) => {", "Some(res) if false && !res.operations.contains_key(o) => {", "validate: unknown operation accepted"),
+ ("sag-ir/src/validate.rs", "Some(ty) if !atom_fits(atom, *ty) => {", "Some(ty) if false && !atom_fits(atom, *ty) => {", "validate: type mismatch accepted"),
+ ("sag-ir/src/validate.rs", "if label.is_empty() || !seen.insert(label) {", "if label.is_empty() {", "validate: duplicate label accepted"),
+ ("sag-ir/src/validate.rs", "if label.is_empty() || !seen.insert(label) {", "if !seen.insert(label) {", "validate: empty label accepted"),
+ ("sag-ir/src/validate.rs", "if can_invoke_gated {", "if false {", "validate: self-approval accepted"),
+ ("sag-ir/src/validate.rs", ".is_some_and(|bound| bound.privileges().any(|p| p.gates().contains(gid)));", ".is_some_and(|bound| bound.privileges().all(|p| p.gates().contains(gid)));", "validate: self-approval any -> all"),
+ ("sag-ir/src/validate.rs", "if gate.approvers.is_empty() {", "if false {", "validate: approval gate without approver accepted"),
+ ("sag-ir/src/validate.rs", "if !gate.approval_lifetime_secs.is_some_and(|secs| secs > 0) {", "if gate.approval_lifetime_secs.is_none() {", "validate: zero approval lifetime accepted"),
+ ("sag-ir/src/validate.rs", "if !gate.approval_lifetime_secs.is_some_and(|secs| secs > 0) {", "if false {", "validate: missing approval lifetime accepted"),
+ ("sag-ir/src/validate.rs", "} else if !gate.approvers.is_empty() {", "} else if false {", "validate: approvers without approval accepted"),
+ ("sag-ir/src/validate.rs", "if channel.from == channel.to {", "if false {", "validate: self channel accepted"),
+ ("sag-ir/src/validate.rs", "if join.channels.len() < 2 {", "if join.channels.len() < 1 {", "validate: one-channel join accepted"),
+ ("sag-ir/src/validate.rs", "Some(channel) if channel.to != join.at => {", "Some(channel) if false && channel.to != join.at => {", "validate: join over a non-incoming channel accepted"),
+ ("sag-ir/src/validate.rs", "DeclassifierKind::TypedField { bits_per_release } => *bits_per_release == 0,", "DeclassifierKind::TypedField { .. } => false,", "validate: zero-bit declassifier accepted"),
+ ("sag-ir/src/validate.rs", "if self.n.gates.get(gate).is_some_and(|g| !g.uses_approval()) {", "if false {", "validate: human declassifier behind a non-approval gate accepted"),
+ ("sag-ir/src/validate.rs", "if d.releases_per_lineage == 0 || discloses_nothing {", "if discloses_nothing {", "validate: zero-release declassifier accepted"),
+ ("sag-ir/src/validate.rs", "(ParamType::Opaque, _) => false,", "(ParamType::Opaque, _) => true,", "atom_fits: opaque constrained"),
+ ("sag-ir/src/validate.rs", "(ParamType::Int, Atom::Set(values)) => values.iter().all(|v| matches!(v, Value::Int(_))),", "(ParamType::Int, Atom::Set(values)) => values.iter().any(|v| matches!(v, Value::Int(_))),", "atom_fits: int set all -> any"),
+ ("sag-ir/src/validate.rs", "(ParamType::Str, Atom::Set(values)) => values.iter().all(|v| matches!(v, Value::Str(_))),", "(ParamType::Str, Atom::Set(values)) => values.iter().any(|v| matches!(v, Value::Str(_))),", "atom_fits: str set all -> any"),
+ ("sag-ir/src/validate.rs", "(ParamType::Int, Atom::Prefix(_)) | (ParamType::Str, Atom::Range { .. }) => false,", "(ParamType::Int, Atom::Prefix(_)) | (ParamType::Str, Atom::Range { .. }) => true,", "atom_fits: wrong kind accepted"),
+ ("sag-ir/src/validate.rs", "(ParamType::Int, Atom::Range { .. }) | (ParamType::Str, Atom::Prefix(_)) => true,", "(ParamType::Int, Atom::Range { .. }) | (ParamType::Str, Atom::Prefix(_)) => false,", "atom_fits: right kind rejected"),
+ ("sag-ir/src/validate.rs", "        self.labels();\n", "", "validate: skip labels section"),
+ ("sag-ir/src/validate.rs", "        self.resources();\n", "", "validate: skip resources section"),
+ ("sag-ir/src/validate.rs", "        self.gates();\n", "", "validate: skip gates section"),
+ ("sag-ir/src/validate.rs", "        self.origins();\n", "", "validate: skip origins section"),
+ ("sag-ir/src/validate.rs", "        self.channels();\n", "", "validate: skip channels section"),
+ ("sag-ir/src/validate.rs", "        self.binds();\n", "", "validate: skip binds section"),
+ ("sag-ir/src/validate.rs", "        self.joins();\n", "", "validate: skip joins section"),
+ ("sag-ir/src/validate.rs", "        self.declassifiers();\n", "", "validate: skip declassifiers section"),
+ ("sag-ir/src/validate.rs", "        self.invariants();\n", "", "validate: skip invariants section"),
+ ("sag-ir/src/validate.rs", "            for g in p.gates() {\n                self.gate(g, site);\n            }\n", "", "validate: gates inside authorities unchecked"),
+ ("sag-ir/src/validate.rs", "            .labels\n            .confidentiality\n            .iter()\n            .position(|l| l == label)", "            .labels\n            .integrity\n            .iter()\n            .position(|l| l == label)", "rank: confidentiality reads integrity"),
+ ("sag-ir/src/validate.rs", "        if errors.is_empty() {\n            Ok(ValidNetlist(self))", "        if true {\n            Ok(ValidNetlist(self))", "validate: always Ok"),
+ ("sag-ir/src/netlist.rs", "        self.consumes_approval\n            || ", "        ", "uses_approval: ignore consumes_approval"),
+ ("sag-ir/src/netlist.rs", "            || self\n                .requires\n                .contains(&GatePredicate::ApprovalBoundToAction)\n", "", "uses_approval: ignore bound-to-action"),
+ ("sag-ir/src/netlist.rs", "            || self\n                .requires\n                .contains(&GatePredicate::ApprovalRenderedTrusted)\n", "", "uses_approval: ignore rendered-trusted"),
+]
+
+
+def main() -> int:
+    only = set(sys.argv[1:])
+    survivors: list[str] = []
+    stale: list[str] = []
+    ran = 0
+    for fname, old, new, name in MUTANTS:
+        crate = fname.split("/", 1)[0]
+        if only and crate not in only:
+            continue
+        ran += 1
+        path = CRATES / fname
+        original = path.read_text()
+        if old not in original:
+            stale.append(name)
+            print(f"{'STALE':10} {crate:14} {name}", flush=True)
+            continue
+        path.write_text(original.replace(old, new, 1))
+        try:
+            result = subprocess.run(
+                ["cargo", "test", "-q", "-p", crate],
+                capture_output=True,
+                text=True,
+                timeout=900,
+                check=False,
+            )
+            killed = result.returncode != 0
+        except subprocess.TimeoutExpired:
+            killed = True
+        finally:
+            path.write_text(original)
+        if not killed:
+            survivors.append(name)
+        print(f"{'killed' if killed else 'SURVIVED':10} {crate:14} {name}", flush=True)
+
+    print(f"\n{ran} mutants: {len(survivors)} survived, {len(stale)} stale")
+    return 1 if survivors or stale or ran == 0 else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
