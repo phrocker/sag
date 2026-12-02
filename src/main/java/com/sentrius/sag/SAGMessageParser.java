@@ -23,6 +23,12 @@ public class SAGMessageParser {
             return (Message) visitor.visit(messageContext);
         } catch (Exception e) {
             throw new SAGParseException("Failed to parse SAG message: " + e.getMessage(), e);
+        } catch (StackOverflowError e) {
+            // Deeply nested input exhausts the stack in the recursive-descent
+            // parser or the visitor. That is an Error, not an Exception, so
+            // without this clause one small message would escape as an
+            // uncaught error and take the calling thread with it.
+            throw new SAGParseException("Failed to parse SAG message: nesting too deep");
         }
     }
 
