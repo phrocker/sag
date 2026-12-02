@@ -43,6 +43,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: [sag-authority, sag-ir, sag-model]
 
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -52,5 +56,5 @@ jobs:
         rustup show active-toolchain || rustup toolchain install
         rustc --version
 
-    - name: Mutation testing
-      run: python3 scripts/mutation_test.py
+    - name: Mutation testing of ${{ matrix.crate }}
+      run: python3 scripts/mutation_test.py ${{ matrix.crate }}
