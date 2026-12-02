@@ -61,3 +61,6 @@ output/
 
 # Rust (Maven owns target/; see .cargo/config.toml)
 /target-cargo/
+
+# Lean
+/formal/.lake/
