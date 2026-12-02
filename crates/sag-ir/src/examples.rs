@@ -7,7 +7,7 @@ use alloc::string::String;
 use sag_authority::{Atom, Authority, Constraint, GateId, Privilege};
 
 use crate::netlist::{
-    Channel, FlowTarget, Gate, GatePredicate, Identity, Instance, Invariant, Labels, Netlist,
+    Channel, FlowTarget, Gate, GatePredicate, Identity, Instance, Invariant, Join, Labels, Netlist,
     Operation, Origin, ParamType, Principal, Resource, SCHEMA_VERSION,
 };
 
@@ -178,4 +178,62 @@ pub fn ledger_os() -> Netlist {
             },
         ]),
     }
+}
+
+/// LedgerOS with a second route into `Writer` and a declared join.
+///
+/// `Analyst` may also send a proposal to `Reviewer`, who forwards it to
+/// `Writer`. That route adds `ReviewGate` and narrows the account to those
+/// starting with `acct-`. `Writer` may join a proposal that arrived directly
+/// with one that arrived through `Reviewer`; the joined context needs both
+/// gates.
+pub fn ledger_os_with_review() -> Netlist {
+    let mut n = ledger_os();
+    let both_gates = || [GateId::from("CommitGate"), GateId::from("ReviewGate")];
+    n.principals
+        .insert("Reviewer".into(), principal(Identity::Measured));
+    n.gates.insert(
+        "ReviewGate".into(),
+        Gate {
+            requires: BTreeSet::from([GatePredicate::IntegrityAtLeast("reviewed".into())]),
+            consumes_approval: false,
+            approval_lifetime_secs: None,
+            approvers: BTreeSet::new(),
+        },
+    );
+    n.channels.insert(
+        "analyst-to-reviewer".into(),
+        Channel {
+            from: "Analyst".into(),
+            to: "Reviewer".into(),
+            allow: BTreeSet::from([String::from("review")]),
+            carry: authority([Privilege::new(
+                "Ledger",
+                "append",
+                Constraint::any(),
+                both_gates(),
+            )]),
+            accepts: Some("ledger".into()),
+        },
+    );
+    n.channels.insert(
+        "reviewer-to-writer".into(),
+        Channel {
+            from: "Reviewer".into(),
+            to: "Writer".into(),
+            allow: BTreeSet::from([String::from("propose")]),
+            carry: authority([Privilege::new(
+                "Ledger",
+                "append",
+                Constraint::any().with("account", Atom::prefix("acct-")),
+                both_gates(),
+            )]),
+            accepts: Some("ledger".into()),
+        },
+    );
+    n.joins.insert(Join {
+        at: "Writer".into(),
+        channels: BTreeSet::from(["analyst-to-writer".into(), "reviewer-to-writer".into()]),
+    });
+    n
 }
