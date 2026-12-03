@@ -218,6 +218,42 @@ impl Session {
                 }
             }
         }
+        let _ = writeln!(
+            out,
+            "\nCONFIDENTIALITY LEVELS, lowest first: {}",
+            n.labels.confidentiality.join(" < ")
+        );
+        for (rid, r) in &n.resources {
+            for (oid, op) in &r.operations {
+                let _ = writeln!(
+                    out,
+                    "  {}.{} accepts data up to {}{}",
+                    rid.0,
+                    oid.0,
+                    op.accepts.as_deref().unwrap_or("the lowest level"),
+                    op.yields_confidentiality
+                        .as_ref()
+                        .map(|l| format!("; its result is {l}"))
+                        .unwrap_or_default()
+                );
+            }
+        }
+        for (cid, c) in &n.channels {
+            let _ = writeln!(
+                out,
+                "  channel {} accepts data up to {}",
+                cid.0,
+                c.accepts.as_deref().unwrap_or("the lowest level")
+            );
+        }
+        let _ = writeln!(out, "\nDECLASSIFIERS");
+        for (did, d) in &n.declassifiers {
+            let _ = writeln!(
+                out,
+                "  {}: {} may release {} data to {:?}, {} per request, {:?}",
+                did.0, d.principal.0, d.from_label, d.to, d.releases_per_lineage, d.kind
+            );
+        }
         let _ = writeln!(out, "\nJOINS");
         for j in &n.joins {
             let channels: Vec<&str> = j.channels.iter().map(|c| c.0.as_str()).collect();
@@ -247,6 +283,9 @@ impl Session {
       a principal that, on that request, had taken in anything below that
       level (an operation's result, or a message from a sender below it
       that the channel does not vouch for)
+  G4  data reached a channel or an operation that accepts less than its
+      confidentiality, other than through a declassifier declared for that
+      principal and that sink, or more often per request than it allows
   G5  an effect was sent without, for each approval gate, one approval for
       that gate, that exact action and that request, from a declared
       approver, unexpired, and spent on that effect alone
@@ -302,6 +341,25 @@ presents an approval on record again, word for word."
             let name = n_label(s, *held);
             let scope = lineage.map_or("every request".to_string(), |l| format!("lineage {}", l.0));
             let _ = writeln!(out, "integrity {} on {scope}: {name}", principal.0);
+        }
+        for ((principal, lineage), held) in s.confidentiality() {
+            let name = s
+                .netlist()
+                .netlist()
+                .labels
+                .confidentiality
+                .get(*held)
+                .cloned()
+                .unwrap_or_else(|| held.to_string());
+            let scope = lineage.map_or("every request".to_string(), |l| format!("lineage {}", l.0));
+            let _ = writeln!(out, "holds {} on {scope}: {name}", principal.0);
+        }
+        for ((declassifier, lineage), used) in s.spent() {
+            let _ = writeln!(
+                out,
+                "released {} on lineage {}: {used} times",
+                declassifier.0, lineage.0
+            );
         }
         for (id, a) in s.approvals() {
             let _ = writeln!(

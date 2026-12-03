@@ -8,8 +8,8 @@ use alloc::vec::Vec;
 use sag_authority::{Action, Authority, GateId};
 use sag_ir::encode::Encoder;
 use sag_ir::{
-    ChannelId, Digest, Gate, GatePredicate, Instance, OriginId, PrincipalId, ValidNetlist,
-    VerifyingKey,
+    ChannelId, DeclassifierId, DeclassifierKind, Digest, Gate, GatePredicate, Instance, OriginId,
+    PrincipalId, Sink, ValidNetlist, VerifyingKey,
 };
 
 use crate::accept::{accept, Candidate, Reject};
@@ -62,6 +62,9 @@ pub struct Context {
     /// How many effects had been dispatched when it was created. With the
     /// dispatch stamps this fixes the order of everything on record.
     pub born: u64,
+    /// The declassifier whose budget the message that created it spent,
+    /// if the sender held more than its channel accepts.
+    pub released: Option<DeclassifierId>,
 }
 
 /// A domain: the thing that reads, remembers and can be misled. For a
@@ -147,6 +150,9 @@ pub struct Effect {
     pub gates: BTreeSet<GateId>,
     /// The approval that satisfied each gate that takes one.
     pub approvals: BTreeMap<GateId, ApprovalId>,
+    /// The declassifier whose budget it holds, if the domain that asked
+    /// held more than the operation accepts.
+    pub released: Option<DeclassifierId>,
     /// Where it is in its lifecycle.
     pub status: EffectStatus,
     /// When it was dispatched, if it was.
@@ -429,6 +435,9 @@ pub enum Violation {
     /// Only the context that reserved an effect may release it while that
     /// context is valid.
     NotTheHolder,
+    /// The domain holds data more confidential than the channel or the
+    /// operation accepts, and no declassifier with budget left covers it.
+    FlowNotAllowed,
     /// The signature is not the named approver's over this statement.
     BadSignature,
     /// This signed statement has been presented before.
@@ -444,6 +453,8 @@ pub struct State {
     contexts: BTreeMap<ContextId, Context>,
     terminated: BTreeMap<ContextId, u64>,
     integrity: BTreeMap<Domain, usize>,
+    confidentiality: BTreeMap<Domain, usize>,
+    spent: BTreeMap<(DeclassifierId, LineageId), u32>,
     effects: Vec<Effect>,
     revoked: BTreeMap<LineageId, u64>,
     dispatches: u64,
@@ -478,6 +489,8 @@ impl State {
             contexts: BTreeMap::new(),
             terminated: BTreeMap::new(),
             integrity: BTreeMap::new(),
+            confidentiality: BTreeMap::new(),
+            spent: BTreeMap::new(),
             effects: Vec::new(),
             revoked: BTreeMap::new(),
             dispatches: 0,
@@ -613,6 +626,121 @@ impl State {
             .unwrap_or(0)
     }
 
+    /// The confidentiality level of every domain that exists, as a position
+    /// in the netlist's confidentiality order, lowest first: the most
+    /// confidential thing the domain has taken in.
+    pub fn confidentiality(&self) -> &BTreeMap<Domain, usize> {
+        &self.confidentiality
+    }
+
+    /// The confidentiality level of the domain a context executes in. A
+    /// domain nothing is known about is taken to hold the most confidential
+    /// data there is.
+    pub fn confidentiality_of(&self, context: &Context) -> usize {
+        self.confidentiality
+            .get(&self.domain(context))
+            .copied()
+            .unwrap_or_else(|| self.most_confidential())
+    }
+
+    /// How many releases each declassifier has made, or holds reserved, on
+    /// each root request.
+    pub fn spent(&self) -> &BTreeMap<(DeclassifierId, LineageId), u32> {
+        &self.spent
+    }
+
+    /// The highest confidentiality level the netlist declares.
+    fn most_confidential(&self) -> usize {
+        self.netlist
+            .netlist()
+            .labels
+            .confidentiality
+            .len()
+            .saturating_sub(1)
+    }
+
+    /// The level a sink accepts: the position of its label, or the lowest
+    /// level if it names none. An unknown label accepts only the lowest.
+    fn accepts(&self, label: Option<&str>) -> usize {
+        label
+            .and_then(|l| self.netlist.confidentiality_rank(l))
+            .unwrap_or(0)
+    }
+
+    /// Raises a domain to `level` if it is below it. A domain seen for the
+    /// first time starts at `level`. Confidentiality never falls here.
+    fn raise(&mut self, domain: Domain, level: usize) {
+        self.confidentiality
+            .entry(domain)
+            .and_modify(|held| *held = (*held).max(level))
+            .or_insert(level);
+    }
+
+    /// The declassifier that lets `context` release what it holds, at
+    /// `level`, to `sink`: one declared for its principal and that sink,
+    /// covering that level, with budget left on this root request. The
+    /// first such in name order. `human` says whether a release that needs
+    /// an approval may be used here.
+    fn release_for(
+        &self,
+        context: &Context,
+        level: usize,
+        sink: &Sink,
+        human: bool,
+    ) -> Option<(DeclassifierId, Option<GateId>)> {
+        self.netlist
+            .netlist()
+            .declassifiers
+            .iter()
+            .find_map(|(id, d)| {
+                let gate = match &d.kind {
+                    DeclassifierKind::TypedField { .. } => None,
+                    DeclassifierKind::Human { gate } if human => Some(gate.clone()),
+                    DeclassifierKind::Human { .. } => return None,
+                };
+                let covers = self
+                    .netlist
+                    .confidentiality_rank(&d.from_label)
+                    .is_some_and(|from| level <= from);
+                let used = self
+                    .spent
+                    .get(&(id.clone(), context.root))
+                    .copied()
+                    .unwrap_or(0);
+                (d.principal == context.principal
+                    && d.to == *sink
+                    && covers
+                    && used < d.releases_per_lineage)
+                    .then(|| (id.clone(), gate))
+            })
+    }
+
+    /// Takes one release from a declassifier's budget on a root request.
+    fn spend(&mut self, declassifier: &DeclassifierId, root: LineageId) {
+        *self.spent.entry((declassifier.clone(), root)).or_insert(0) += 1;
+    }
+
+    /// Returns the release a reserved effect holds, if it holds one.
+    fn refund(&mut self, index: usize) {
+        let Some(declassifier) = self.effects[index].released.clone() else {
+            return;
+        };
+        let Some(root) = self
+            .contexts
+            .get(&self.effects[index].context)
+            .map(|c| c.root)
+        else {
+            return;
+        };
+        let key = (declassifier, root);
+        if let Some(used) = self.spent.get_mut(&key) {
+            *used = used.saturating_sub(1);
+            if *used == 0 {
+                self.spent.remove(&key);
+            }
+        }
+    }
+
     /// Lowers a domain to `level` if it is above it. A domain seen for the
     /// first time starts at `level`. Integrity never rises here.
     fn lower(&mut self, domain: Domain, level: usize) {
@@ -718,13 +846,17 @@ impl State {
                     epoch: self.epoch,
                     incarnation: self.incarnation,
                     born: self.dispatches,
+                    released: None,
                 });
                 // A request from an authenticated origin starts at the top:
                 // nothing has been read yet. A long-lived entry principal
                 // keeps whatever lower level it already has.
                 let arrived = self.contexts.get(&id).map(|c| self.domain(c));
                 if let Some(domain) = arrived {
-                    self.lower(domain, self.top());
+                    self.lower(domain.clone(), self.top());
+                    // And at the bottom for confidentiality, for the same
+                    // reason: it holds nothing yet.
+                    self.raise(domain, 0);
                 }
             }
 
@@ -764,6 +896,28 @@ impl State {
                     .and_then(|label| self.netlist.integrity_rank(label))
                     .unwrap_or(0);
                 let arriving = self.integrity_of(predecessor).max(vouched);
+                // What the sender holds may be more confidential than the
+                // channel accepts. Then the message is a release, and needs
+                // a declassifier with budget left. What arrives after a
+                // release is at the level the channel accepts.
+                let held = self.confidentiality_of(predecessor);
+                let accepted = self.accepts(
+                    self.netlist
+                        .netlist()
+                        .channels
+                        .get(&channel)
+                        .and_then(|c| c.accepts.as_deref()),
+                );
+                let released = if held > accepted {
+                    let sink = Sink::Channel(channel.clone());
+                    let (declassifier, _) = self
+                        .release_for(predecessor, held, &sink, false)
+                        .ok_or(Violation::FlowNotAllowed)?;
+                    Some(declassifier)
+                } else {
+                    None
+                };
+                let carried_level = held.min(accepted);
                 let (root, origin) = (predecessor.root, predecessor.origin.clone());
                 let id = self.fresh_context()?;
                 self.insert(Context {
@@ -778,12 +932,18 @@ impl State {
                     epoch: self.epoch,
                     incarnation: self.incarnation,
                     born: self.dispatches,
+                    released: released.clone(),
                 });
+                if let Some(declassifier) = &released {
+                    self.spend(declassifier, root);
+                }
                 // Taking the message in lowers the receiving domain to its
-                // level. It never raises it.
+                // integrity level and raises it to its confidentiality
+                // level. Neither ever goes the other way.
                 let arrived = self.contexts.get(&id).map(|c| self.domain(c));
                 if let Some(domain) = arrived {
-                    self.lower(domain, arriving);
+                    self.lower(domain.clone(), arriving);
+                    self.raise(domain, carried_level);
                 }
             }
 
@@ -811,6 +971,7 @@ impl State {
                     epoch: self.epoch,
                     incarnation: self.incarnation,
                     born: self.dispatches,
+                    released: None,
                 });
             }
 
@@ -877,6 +1038,7 @@ impl State {
                     epoch: self.epoch,
                     incarnation: self.incarnation,
                     born: self.dispatches,
+                    released: None,
                 });
             }
 
@@ -980,8 +1142,23 @@ impl State {
             } => {
                 let c = self.live(context)?;
                 let capabilities = self.netlist.invoke(&c.principal);
-                let gates = Authority::admissible(&c.bound, &capabilities, &action)
+                let mut gates = Authority::admissible(&c.bound, &capabilities, &action)
                     .ok_or(Violation::NotAdmissible)?;
+                // The action's arguments go to the operation. If the domain
+                // holds more than the operation accepts, this is a release.
+                // A release that takes an approval adds its gate.
+                let held = self.confidentiality_of(c);
+                let released = if held > self.operation_accepts(&action) {
+                    let sink = Sink::Operation(action.resource.clone(), action.operation.clone());
+                    let (declassifier, gate) = self
+                        .release_for(c, held, &sink, true)
+                        .ok_or(Violation::FlowNotAllowed)?;
+                    gates.extend(gate);
+                    Some(declassifier)
+                } else {
+                    None
+                };
+                let root = c.root;
                 if approvals.keys().any(|g| !gates.contains(g)) {
                     return Err(Violation::UnneededApproval);
                 }
@@ -1029,6 +1206,9 @@ impl State {
                         a.used = ApprovalUse::Reserved(id);
                     }
                 }
+                if let Some(declassifier) = &released {
+                    self.spend(declassifier, root);
+                }
                 self.effects.push(Effect {
                     id,
                     context,
@@ -1036,6 +1216,7 @@ impl State {
                     action,
                     gates,
                     approvals,
+                    released,
                     status: EffectStatus::Reserved,
                     dispatched: None,
                 });
@@ -1060,6 +1241,34 @@ impl State {
                         return Err(Violation::GateNotSatisfied);
                     }
                 }
+                // So is the flow: the domain may hold more now than when it
+                // reserved. A release reserved then still has to cover it.
+                let held = self.confidentiality_of(c);
+                if held > self.operation_accepts(&effect.action) {
+                    let covered = effect
+                        .released
+                        .as_ref()
+                        .and_then(|d| self.netlist.netlist().declassifiers.get(d))
+                        .and_then(|d| self.netlist.confidentiality_rank(&d.from_label))
+                        .is_some_and(|from| held <= from);
+                    if !covered {
+                        return Err(Violation::FlowNotAllowed);
+                    }
+                }
+                // What the operation returns raises the domain that asked to
+                // its confidentiality.
+                let learns = self
+                    .netlist
+                    .netlist()
+                    .resources
+                    .get(&effect.action.resource)
+                    .and_then(|r| r.operations.get(&effect.action.operation))
+                    .and_then(|op| op.yields_confidentiality.as_deref())
+                    .map(|label| {
+                        self.netlist
+                            .confidentiality_rank(label)
+                            .unwrap_or_else(|| self.most_confidential())
+                    });
                 // What the operation returns lowers the domain that asked.
                 let yields = self
                     .netlist
@@ -1094,7 +1303,10 @@ impl State {
                 effect.status = EffectStatus::Dispatched;
                 effect.dispatched = Some(stamp);
                 if let Some(level) = yields {
-                    self.lower(domain, level);
+                    self.lower(domain.clone(), level);
+                }
+                if let Some(level) = learns {
+                    self.raise(domain, level);
                 }
             }
 
@@ -1105,6 +1317,7 @@ impl State {
                     return Err(Violation::NotTheHolder);
                 }
                 self.free_approvals(index);
+                self.refund(index);
                 self.effects[index].status = EffectStatus::Cancelled;
             }
 
@@ -1155,6 +1368,7 @@ impl State {
                         }
                         EffectStatus::Reserved => {
                             self.free_approvals(index);
+                            self.refund(index);
                             self.effects[index].status = EffectStatus::Cancelled;
                         }
                         _ => {}
@@ -1176,6 +1390,19 @@ impl State {
 
     fn insert(&mut self, context: Context) {
         self.contexts.insert(context.id, context);
+    }
+
+    /// The level the operation an action names accepts. An operation the
+    /// netlist does not declare accepts only the lowest.
+    fn operation_accepts(&self, action: &Action) -> usize {
+        self.accepts(
+            self.netlist
+                .netlist()
+                .resources
+                .get(&action.resource)
+                .and_then(|r| r.operations.get(&action.operation))
+                .and_then(|op| op.accepts.as_deref()),
+        )
     }
 
     /// The highest integrity level the netlist declares.

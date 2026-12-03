@@ -66,6 +66,24 @@
 //! is checked against the domain when an effect is reserved and again when
 //! it is sent. Nothing about a gate is taken on the caller's word.
 //!
+//! # Confidentiality and budgets
+//!
+//! The same domain also has a confidentiality level: the most confidential
+//! thing it has taken in. It starts at the bottom, rises with what it
+//! reads and with the messages it receives, and never falls. A channel and
+//! an operation each accept data up to a level. A domain that holds more
+//! may send there only through a declassifier the netlist declares for
+//! that principal and that sink, covering that level, and at most as many
+//! times per root request as the declassifier allows. A release that takes
+//! an approval adds its gate to the action. A reservation holds its
+//! release; cancelling returns it; once sent it stays spent, whatever the
+//! outcome. The flow is checked at reservation and again at dispatch.
+//!
+//! The bound is per root request and counts releases. It does not bound
+//! what a system discloses over many requests, and it does not check that
+//! one release of a typed field discloses only the bits its declassifier
+//! declares: that is the declassifier's own code, which is trusted.
+//!
 //! # Ending things
 //!
 //! Terminating a context ends every context derived from it. Revoking a
@@ -74,13 +92,16 @@
 //!
 //! # What this slice does not model yet
 //!
-//! - Confidentiality, declassification and budgets (R4, and the rest of
-//!   R5) are not modeled.
 //! - Only approvals are signed. A continuation is not yet a signed
 //!   artifact; that format is RFC-0002.
+//! - Budgets other than release counts (spend, rate, tokens) are not
+//!   modeled.
+//! - Covert channels: timing, the choice of which action to take, the
+//!   existence of a message. A domain that holds ledger data can still
+//!   signal through anything it is allowed to do publicly before it reads.
 //!
-//! Until then this crate supports claims about containment, escalation,
-//! injection containment, approval integrity and attribution only.
+//! This crate supports claims about containment, escalation, injection
+//! containment, bounded release, approval integrity and attribution.
 //!
 //! `no_std + alloc`. No networking, WASM, database or credential code.
 

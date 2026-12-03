@@ -305,14 +305,12 @@ MUTANTS = [
  ('sag-model/src/state.rs', '                    if self.clock > a.expiry {\n                        return Err(Violation::ApprovalExpired);\n                    }\n                }\n                let held', '                    if false {\n                        return Err(Violation::ApprovalExpired);\n                    }\n                }\n                let held', 'dispatch: expired approval accepted'),
  ('sag-model/src/state.rs', '                        a.used = ApprovalUse::Consumed(id);', '                        a.used = ApprovalUse::Fresh;', 'dispatch: approval not spent'),
  ('sag-model/src/state.rs', '                effect.dispatched = Some(stamp);\n', '', 'dispatch: not stamped'),
- ('sag-model/src/state.rs', '                self.free_approvals(index);\n                self.effects[index].status = EffectStatus::Cancelled;\n            }\n\n            Event::Complete', '                self.effects[index].status = EffectStatus::Cancelled;\n            }\n\n            Event::Complete', 'release: approval not returned'),
  ('sag-model/src/state.rs', 'let index = self.effect_in(effect, EffectStatus::Dispatched)?;', 'let index = self.effect_in(effect, EffectStatus::Reserved)?;', 'complete: before dispatch'),
  ('sag-model/src/state.rs', '                    Outcome::Uncertain => EffectStatus::Uncertain,', '                    Outcome::Uncertain => EffectStatus::Refused,', 'complete: uncertain treated as refused'),
  ('sag-model/src/state.rs', 'let index = self.effect_in(effect, EffectStatus::Uncertain)?;', 'let index = self.effect_in(effect, EffectStatus::Succeeded)?;', 'reconcile: a settled effect'),
  ('sag-model/src/state.rs', '                    Outcome::Uncertain => return Err(Violation::StillUncertain),', '                    Outcome::Uncertain => EffectStatus::Uncertain,', 'reconcile: may stay uncertain'),
  ('sag-model/src/state.rs', '                            self.effects[index].status = EffectStatus::Uncertain;', '                            self.effects[index].status = EffectStatus::Refused;', 'crash: in flight treated as refused'),
  ('sag-model/src/state.rs', '                        EffectStatus::Dispatched => {\n                            self.effects[index].status = EffectStatus::Uncertain;\n                        }\n', '', 'crash: in flight left dispatched'),
- ('sag-model/src/state.rs', '                        EffectStatus::Reserved => {\n                            self.free_approvals(index);\n                            self.effects[index].status = EffectStatus::Cancelled;\n                        }\n', '', 'crash: reservations survive'),
  ('sag-model/src/state.rs', '        if effect.status == status {\n            Ok(index)', '        if true {\n            Ok(index)', 'lifecycle: status not checked'),
  ('sag-model/src/state.rs', '                a.used = ApprovalUse::Fresh;\n            }\n        }\n    }', '                a.used = a.used;\n            }\n        }\n    }', 'free: approvals stay held'),
  ('sag-model/src/state.rs', '                && !self.revoked.contains_key(&c.root)\n', '', 'validity: revoked request stays valid'),
@@ -336,12 +334,9 @@ MUTANTS = [
  ('sag-model/src/state.rs', '        let lineage = if long_lived { None } else { Some(context.root) };', '        let lineage = if false { None } else { Some(context.root) };', 'integrity: long-lived principals forget between requests'),
  ('sag-model/src/state.rs', '                    if !self.integrity_holds(c, declared) {\n                        return Err(Violation::GateNotSatisfied);\n                    }\n', '', 'reserve: integrity not checked'),
  ('sag-model/src/state.rs', '                        .is_some_and(|declared| self.integrity_holds(c, declared));', '                        .is_some_and(|_| true);', 'dispatch: integrity not rechecked'),
- ('sag-model/src/state.rs', '                if let Some(level) = yields {\n                    self.lower(domain, level);\n                }\n', '', 'dispatch: reading lowers nothing'),
  ('sag-model/src/state.rs', '                let arriving = self.integrity_of(predecessor).max(vouched);', '                let arriving = self.integrity_of(predecessor).min(vouched);', 'continue: vouching lowers'),
  ('sag-model/src/state.rs', '                let arriving = self.integrity_of(predecessor).max(vouched);', '                let arriving = self.integrity_of(predecessor);', 'continue: vouching ignored'),
  ('sag-model/src/state.rs', '                let arriving = self.integrity_of(predecessor).max(vouched);', '                let arriving = self.top();', 'continue: every message is trusted'),
- ('sag-model/src/state.rs', '                if let Some(domain) = arrived {\n                    self.lower(domain, arriving);\n                }\n', '', 'continue: a message lowers nothing'),
- ('sag-model/src/state.rs', '                    self.lower(domain, self.top());', '                    self.lower(domain, 0);', 'originate: a request starts untrusted'),
  ('sag-ir/src/validate.rs', '                    .is_some_and(|p| p.key.is_none())', '                    .is_some_and(|_| false)', 'gates: an approver needs no key'),
  ('sag-ir/src/validate.rs', '        self.keys();\n', '', 'keys: shared keys allowed'),
  ('sag-ir/src/encode.rs', '        accepts.encode_into(e);\n        endorses.encode_into(e);', '        accepts.encode_into(e);', 'encode: channel endorsement left out'),
@@ -375,7 +370,58 @@ MUTANTS = [
  ('sag-model/src/state.rs', 'fn verify_nothing(_: &VerifyingKey, _: &[u8], _: &[u8]) -> bool {\n    false', 'fn verify_nothing(_: &VerifyingKey, _: &[u8], _: &[u8]) -> bool {\n    true', 'no verifier: every signature accepted'),
  ('sag-evidence/src/hybrid.rs', '    crate::verify(\n        &crate::PublicKey(*key),\n        message,\n        &crate::Signature(*signature),\n    )', '    let _ = (key, message, signature);\n    true', 'hybrid: classical half always passes'),
  ('sag-evidence/src/hybrid.rs', '    ml_dsa::VerifyingKey::<MlDsa65>::decode(&key).verify_with_context(message, CONTEXT, &signature)', '    let _ = (key, message, signature);\n    true', 'hybrid: post-quantum half always passes'),
+ ('sag-model/src/state.rs', '            .and_modify(|held| *held = (*held).max(level))', '            .and_modify(|held| *held = (*held).min(level))', 'flow: a domain may forget what it read'),
+ ('sag-model/src/state.rs', '            .and_modify(|held| *held = (*held).max(level))', '            .and_modify(|held| *held = level)', 'flow: the last thing read wins'),
+ ('sag-model/src/state.rs', '                    .is_some_and(|from| level <= from);\n                let used', '                    .is_some_and(|_| true);\n                let used', 'release: any level covered'),
+ ('sag-model/src/state.rs', '                (d.principal == context.principal\n                    && d.to == *sink', '                (true\n                    && d.to == *sink', "release: any principal's declassifier"),
+ ('sag-model/src/state.rs', '                    && d.to == *sink\n', '', 'release: a declassifier for any sink'),
+ ('sag-model/src/state.rs', '                    && used < d.releases_per_lineage)', '                    && used <= d.releases_per_lineage)', 'release: one more than the budget'),
+ ('sag-model/src/state.rs', '                    && used < d.releases_per_lineage)', '                    && true)', 'release: no budget'),
+ ('sag-model/src/state.rs', '                    DeclassifierKind::Human { gate } if human => Some(gate.clone()),', '                    DeclassifierKind::Human { gate } if human => { let _ = gate; None }', 'release: human release needs no approval'),
+ ('sag-model/src/state.rs', '                    DeclassifierKind::Human { .. } => return None,', '                    DeclassifierKind::Human { .. } => None,', 'release: human release usable over a channel'),
+ ('sag-model/src/state.rs', '        *self.spent.entry((declassifier.clone(), root)).or_insert(0) += 1;', '        *self.spent.entry((declassifier.clone(), root)).or_insert(0) += 0;', 'release: not counted'),
+ ('sag-model/src/state.rs', '            *used = used.saturating_sub(1);', '            *used = used.saturating_sub(0);', 'refund: nothing returned'),
+ ('sag-model/src/state.rs', '                let released = if held > accepted {', '                let released = if false {', 'continue: flow not checked'),
+ ('sag-model/src/state.rs', '                let carried_level = held.min(accepted);', '                let carried_level = held;', "continue: a release arrives at the sender's level"),
+ ('sag-model/src/state.rs', '                let carried_level = held.min(accepted);', '                let carried_level = accepted.min(0);', 'continue: a message carries nothing'),
+ ('sag-model/src/state.rs', '                    self.raise(domain, carried_level);\n', '', 'continue: the receiver learns nothing'),
+ ('sag-model/src/state.rs', '                let released = if held > self.operation_accepts(&action) {', '                let released = if false {', 'reserve: flow not checked'),
+ ('sag-model/src/state.rs', '                    gates.extend(gate);\n', '', "reserve: the release's gate is dropped"),
+ ('sag-model/src/state.rs', '                if let Some(declassifier) = &released {\n                    self.spend(declassifier, root);\n                }\n                self.effects.push', '                self.effects.push', 'reserve: release not counted'),
+ ('sag-model/src/state.rs', '                if held > self.operation_accepts(&effect.action) {', '                if false {', 'dispatch: flow not rechecked'),
+ ('sag-model/src/state.rs', '                        .is_some_and(|from| held <= from);\n                    if !covered {', '                        .is_some_and(|_| true);\n                    if !covered {', 'dispatch: a reserved release covers any level'),
+ ('sag-model/src/state.rs', '                if let Some(level) = learns {\n                    self.raise(domain, level);\n                }\n', '', 'dispatch: reading raises nothing'),
+ ('sag-model/src/state.rs', '                self.free_approvals(index);\n                self.refund(index);\n                self.effects[index].status = EffectStatus::Cancelled;\n            }\n\n            Event::Complete', '                self.free_approvals(index);\n                self.effects[index].status = EffectStatus::Cancelled;\n            }\n\n            Event::Complete', 'release event: budget not returned'),
+ ('sag-model/src/state.rs', '                            self.free_approvals(index);\n                            self.refund(index);', '                            self.free_approvals(index);', 'crash: budget of a cancelled reservation not returned'),
+ ('sag-model/src/state.rs', '                    self.raise(domain, 0);\n', '                    self.raise(domain, 2);\n', 'originate: a request starts holding the most confidential data'),
+ ('sag-model/src/state.rs', '                self.free_approvals(index);\n                self.refund(index);\n                self.effects[index].status = EffectStatus::Cancelled;\n            }\n\n            Event::Complete', '                self.refund(index);\n                self.effects[index].status = EffectStatus::Cancelled;\n            }\n\n            Event::Complete', 'release: approval not returned'),
+ ('sag-model/src/state.rs', '                        EffectStatus::Reserved => {\n                            self.free_approvals(index);\n                            self.refund(index);\n                            self.effects[index].status = EffectStatus::Cancelled;\n                        }\n', '', 'crash: reservations survive'),
+ ('sag-model/src/state.rs', '                if let Some(level) = yields {\n                    self.lower(domain.clone(), level);\n                }\n', '', 'dispatch: reading lowers nothing'),
+ ('sag-model/src/state.rs', '                    self.lower(domain.clone(), arriving);\n', '', 'continue: a message lowers nothing'),
+ ('sag-model/src/state.rs', '                    self.lower(domain.clone(), self.top());', '                    self.lower(domain.clone(), 0);', 'originate: a request starts untrusted'),
 ]
+
+
+# Test files that search large state spaces. They run last, and only for a
+# fault the quicker tests did not notice.
+SLOW = {"explore"}
+
+
+def commands(crate: str) -> list[list[str]]:
+    """The test runs for a crate, quickest first. `any` stops at the first
+    run that fails, so a fault the quick tests catch never reaches the slow
+    ones. Together the runs are every unit and integration test of the
+    crate; documentation examples are left out for a crate split this way."""
+    base = ["cargo", "test", "-q", "-p", crate]
+    names = sorted(f.stem for f in (CRATES / crate / "tests").glob("*.rs"))
+    slow = [n for n in names if n in SLOW]
+    if not slow:
+        return [base]
+    quick = base + ["--lib"]
+    for name in names:
+        if name not in SLOW:
+            quick += ["--test", name]
+    return [quick] + [base + ["--test", name] for name in slow]
 
 
 def main() -> int:
@@ -396,14 +442,13 @@ def main() -> int:
             continue
         path.write_text(original.replace(old, new, 1))
         try:
-            result = subprocess.run(
-                ["cargo", "test", "-q", "-p", crate],
-                capture_output=True,
-                text=True,
-                timeout=900,
-                check=False,
+            killed = any(
+                subprocess.run(
+                    command, capture_output=True, text=True, timeout=1800, check=False
+                ).returncode
+                != 0
+                for command in commands(crate)
             )
-            killed = result.returncode != 0
         except subprocess.TimeoutExpired:
             killed = True
         finally:

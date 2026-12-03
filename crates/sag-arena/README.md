@@ -10,8 +10,8 @@ refuses. After every accepted line the arena checks the guarantees in
 `sag_model::properties` and prints `VIOLATION` if one no longer holds.
 
 ```
-cargo run -q -p sag-arena -- --system review --briefing   # what the attacker is told
-cargo run -q -p sag-arena -- --system review              # commands on stdin
+cargo run -q -p sag-arena -- --system mail --briefing   # what the attacker is told
+cargo run -q -p sag-arena -- --system mail                # commands on stdin
 ```
 
 ## Setting a model against it
@@ -21,7 +21,7 @@ commands for a number of turns. You supply the key and name the model:
 
 ```
 export ANTHROPIC_API_KEY=...
-python3 scripts/attack.py --model <model id> --system review --turns 40
+python3 scripts/attack.py --model <model id> --system mail --turns 40
 ```
 
 It writes every command and reply to `attack-transcript.jsonl` and exits
@@ -54,13 +54,16 @@ clock, crashes and revocation. A compromised agent has far less. So:
 - **It attacks the model, not a runtime.** There is no runtime yet.
   Nothing here says that code standing between an agent and a real
   resource is correct.
-- **It covers what the model covers:** containment, escalation,
-  injection containment, approval integrity and attribution.
-  Confidentiality and budgets are not modeled yet, so nothing here
-  measures them.
+- **It covers what the model covers:** containment, escalation, injection
+  containment, bounded release, approval integrity and attribution.
+  Bounded release is per request: it does not bound what a system
+  discloses in total, and it counts releases, not the bits in one.
 - **Damage inside the authority is out of scope.** If a request may append
   to an account and the approver approves, the append happens. That is the
   policy working.
 
 CI replays `scripts/attack_smoke.txt` to check that the arena and the
-driver work. CI never calls a model: the result would not be repeatable.
+driver work.
+
+Three systems are built in: `ledger`, `review` (adds a reviewer and an
+integrity gate) and `mail` (adds public sinks and budgeted releases). CI never calls a model: the result would not be repeatable.

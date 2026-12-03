@@ -804,3 +804,10 @@ fn integer_parameters_take_integer_atoms_only() {
         mismatch,
     );
 }
+
+#[test]
+fn the_mail_example_is_well_formed() {
+    sag_ir::examples::ledger_os_with_mail()
+        .validate()
+        .expect("LedgerOS with mail is well-formed");
+}

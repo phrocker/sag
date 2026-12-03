@@ -14,7 +14,7 @@ use alloc::format;
 use alloc::string::String;
 
 use sag_authority::GateId;
-use sag_ir::{GatePredicate, Instance};
+use sag_ir::{DeclassifierId, DeclassifierKind, GatePredicate, Instance, Sink};
 
 use crate::state::{
     approval_statement, ApprovalUse, Context, ContextId, Domain, Effect, EffectStatus, State, Via,
@@ -23,7 +23,7 @@ use crate::state::{
 /// A property that does not hold, and where.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Broken {
-    /// Which property: `"G1"`, `"G2"`, `"G3"`, `"G5"`, `"G6"`,
+    /// Which property: `"G1"`, `"G2"`, `"G3"`, `"G4"`, `"G5"`, `"G6"`,
     /// `"non-expansion"` or `"lifecycle"`.
     pub property: &'static str,
     /// What was found.
@@ -42,7 +42,8 @@ pub fn check(state: &State) -> Result<(), Broken> {
     no_escalation(state)?;
     lifecycle(state)?;
     approval_integrity(state)?;
-    injection_containment(state)
+    injection_containment(state)?;
+    bounded_release(state)
 }
 
 /// Every context reachable by following `parents` from `id`, including it.
@@ -491,6 +492,14 @@ fn required_gates(state: &State, e: &Effect, c: &Context) -> BTreeSet<GateId> {
     if let Some(gates) = state.netlist().invoke(&e.principal).gates_for(&e.action) {
         required.extend(gates.iter().cloned());
     }
+    // A release that takes an approval adds its gate.
+    let human = e
+        .released
+        .as_ref()
+        .and_then(|d| state.netlist().netlist().declassifiers.get(d));
+    if let Some(DeclassifierKind::Human { gate }) = human.map(|d| &d.kind) {
+        required.insert(gate.clone());
+    }
     required
 }
 
@@ -609,6 +618,218 @@ pub fn injection_containment(state: &State) -> Result<(), Broken> {
             format!(
                 "the integrity levels on record {:?} are not what the history gives {levels:?}",
                 state.integrity()
+            ),
+        );
+    }
+    Ok(())
+}
+
+/// G4, bounded release: data never reaches a channel or an operation that
+/// accepts less than its confidentiality, except through a declassifier
+/// declared for that principal and that sink, covering that level, and at
+/// most as many times per root request as the declassifier allows.
+///
+/// A domain starts holding nothing when a request originates at it. It
+/// rises to the level of what it takes in: the result of an operation that
+/// yields a level, or a message, which carries its sender's level, or the
+/// level its channel accepts if it was a release. It never falls.
+///
+/// The bound is per root request and per declassifier. It is not a bound
+/// on what a system discloses in total: many requests release many times.
+/// And it counts releases; what one release of a typed field discloses is
+/// the number of bits its declassifier declares, which nothing here checks.
+///
+/// Like [`injection_containment`], this replays the record under the rules
+/// and then requires the model's own levels and budgets to agree.
+pub fn bounded_release(state: &State) -> Result<(), Broken> {
+    let netlist = state.netlist().netlist();
+    let most = netlist.labels.confidentiality.len().saturating_sub(1);
+    let rank = |label: &str| {
+        netlist
+            .labels
+            .confidentiality
+            .iter()
+            .position(|l| l == label)
+    };
+    let accepts = |label: Option<&str>| label.and_then(rank).unwrap_or(0);
+    let domain_of = |c: &Context| -> Domain {
+        let long_lived = netlist
+            .principals
+            .get(&c.principal)
+            .is_some_and(|p| p.instance == Instance::LongLived);
+        (
+            c.principal.clone(),
+            if long_lived { None } else { Some(c.root) },
+        )
+    };
+    // Whether `released` names a declassifier that may carry data at
+    // `level` from `principal` to `sink`. Says what is wrong if not.
+    let permits = |released: &Option<DeclassifierId>,
+                   principal: &sag_ir::PrincipalId,
+                   sink: &Sink,
+                   level: usize,
+                   human: bool|
+     -> Result<(), &'static str> {
+        let Some(id) = released else {
+            return Err("with no declassifier");
+        };
+        let Some(d) = netlist.declassifiers.get(id) else {
+            return Err("through a declassifier the netlist does not declare");
+        };
+        if d.principal != *principal {
+            return Err("through another principal's declassifier");
+        }
+        if d.to != *sink {
+            return Err("through a declassifier for another sink");
+        }
+        if !rank(&d.from_label).is_some_and(|from| level <= from) {
+            return Err("through a declassifier that does not cover that level");
+        }
+        if matches!(d.kind, DeclassifierKind::Human { .. }) && !human {
+            return Err("through a release that takes an approval, where none can be given");
+        }
+        Ok(())
+    };
+
+    enum Step<'a> {
+        Born(&'a Context),
+        Sent(usize, &'a Effect),
+    }
+    let mut steps: alloc::vec::Vec<((u64, u8, u64), Step)> = alloc::vec::Vec::new();
+    for c in state.contexts().values() {
+        steps.push(((c.born, 0, c.id.0), Step::Born(c)));
+    }
+    for (i, e) in state.effects().iter().enumerate() {
+        if let Some(stamp) = e.dispatched {
+            steps.push(((stamp.sequence, 1, 0), Step::Sent(i, e)));
+        }
+    }
+    steps.sort_by_key(|(key, _)| *key);
+
+    let mut levels: alloc::collections::BTreeMap<Domain, usize> =
+        alloc::collections::BTreeMap::new();
+    let raise =
+        |levels: &mut alloc::collections::BTreeMap<Domain, usize>, domain: Domain, level: usize| {
+            let held = levels.entry(domain).or_insert(level);
+            if level > *held {
+                *held = level;
+            }
+        };
+    for (_, step) in &steps {
+        match step {
+            Step::Born(c) => match &c.via {
+                Via::Origin => raise(&mut levels, domain_of(c), 0),
+                Via::Channel(channel) => {
+                    let Some(sender) = c.parents.first().and_then(|p| state.context(*p)) else {
+                        continue;
+                    };
+                    let held = levels.get(&domain_of(sender)).copied().unwrap_or(most);
+                    let accepted = accepts(
+                        netlist
+                            .channels
+                            .get(channel)
+                            .and_then(|ch| ch.accepts.as_deref()),
+                    );
+                    if held > accepted {
+                        let sink = Sink::Channel(channel.clone());
+                        if let Err(why) =
+                            permits(&c.released, &sender.principal, &sink, held, false)
+                        {
+                            return broken(
+                                "G4",
+                                format!(
+                                    "{:?} carried data at level {held} over {channel:?}, which accepts {accepted}, {why}",
+                                    c.id
+                                ),
+                            );
+                        }
+                    } else if c.released.is_some() {
+                        return broken("G4", format!("{:?} spent a release it did not need", c.id));
+                    }
+                    raise(&mut levels, domain_of(c), held.min(accepted));
+                }
+                Via::Attenuation | Via::Join => {
+                    if c.released.is_some() {
+                        return broken(
+                            "G4",
+                            format!("{:?} records a release but sent nothing", c.id),
+                        );
+                    }
+                }
+            },
+            Step::Sent(i, e) => {
+                let Some(c) = state.context(e.context) else {
+                    continue;
+                };
+                let operation = netlist
+                    .resources
+                    .get(&e.action.resource)
+                    .and_then(|r| r.operations.get(&e.action.operation));
+                let held = levels.get(&domain_of(c)).copied().unwrap_or(most);
+                let accepted = accepts(operation.and_then(|op| op.accepts.as_deref()));
+                if held > accepted {
+                    let sink =
+                        Sink::Operation(e.action.resource.clone(), e.action.operation.clone());
+                    if let Err(why) = permits(&e.released, &c.principal, &sink, held, true) {
+                        return broken(
+                            "G4",
+                            format!(
+                                "effect {i} sent data at level {held} to an operation that accepts {accepted}, {why}"
+                            ),
+                        );
+                    }
+                }
+                if let Some(label) = operation.and_then(|op| op.yields_confidentiality.as_deref()) {
+                    raise(&mut levels, domain_of(c), rank(label).unwrap_or(most));
+                }
+            }
+        }
+    }
+    if &levels != state.confidentiality() {
+        return broken(
+            "G4",
+            format!(
+                "the confidentiality levels on record {:?} are not what the history gives {levels:?}",
+                state.confidentiality()
+            ),
+        );
+    }
+
+    // Budgets: every release on record, per declassifier and root request.
+    // A reservation holds its release until it is cancelled.
+    let mut used: alloc::collections::BTreeMap<(DeclassifierId, crate::state::LineageId), u32> =
+        alloc::collections::BTreeMap::new();
+    for c in state.contexts().values() {
+        if let Some(d) = &c.released {
+            *used.entry((d.clone(), c.root)).or_insert(0) += 1;
+        }
+    }
+    for e in state.effects() {
+        if e.status == EffectStatus::Cancelled {
+            continue;
+        }
+        if let (Some(d), Some(c)) = (&e.released, state.context(e.context)) {
+            *used.entry((d.clone(), c.root)).or_insert(0) += 1;
+        }
+    }
+    for ((d, root), count) in &used {
+        let allowed = netlist
+            .declassifiers
+            .get(d)
+            .map_or(0, |decl| decl.releases_per_lineage);
+        if *count > allowed {
+            return broken(
+                "G4",
+                format!("{d:?} released {count} times on {root:?}; it allows {allowed}"),
+            );
+        }
+    }
+    if &used != state.spent() {
+        return broken(
+            "G4",
+            format!(
+                "the budgets on record {:?} are not what the history gives {used:?}",
+                state.spent()
             ),
         );
     }
