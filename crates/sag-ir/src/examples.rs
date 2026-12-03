@@ -8,7 +8,7 @@ use sag_authority::{Atom, Authority, Constraint, GateId, Privilege};
 
 use crate::netlist::{
     Channel, FlowTarget, Gate, GatePredicate, Identity, Instance, Invariant, Join, Labels, Netlist,
-    Operation, Origin, ParamType, Principal, Resource, SCHEMA_VERSION,
+    Operation, Origin, ParamType, Principal, Resource, VerifyingKey, SCHEMA_VERSION,
 };
 
 fn principal(identity: Identity) -> Principal {
@@ -19,15 +19,29 @@ fn principal(identity: Identity) -> Principal {
     }
 }
 
-/// The public key of the example approver.
+/// The Ed25519 half of the example approver's key.
 ///
-/// It belongs to the Ed25519 key whose 32-byte seed is the SHA-256 of the
-/// text `sag example key: Approver`. The seed is public, so this key
-/// protects nothing: it exists so that examples and tests can sign.
-pub const EXAMPLE_APPROVER_KEY: [u8; 32] = [
+/// It belongs to the key whose 32-byte seed is the SHA-256 of the text
+/// `sag example key: Approver`. The seed is public, so this key protects
+/// nothing: it exists so that examples and tests can sign.
+pub const EXAMPLE_APPROVER_ED25519: [u8; 32] = [
     0x95, 0x12, 0x1e, 0x99, 0x13, 0x5f, 0xf1, 0x4b, 0x3b, 0xfc, 0xd3, 0xb3, 0xbb, 0x10, 0xfe, 0x56,
     0xec, 0xc4, 0x46, 0xdd, 0x8c, 0xf8, 0x53, 0x28, 0xc6, 0x2d, 0xa7, 0x32, 0x7e, 0x72, 0x7d, 0x8d,
 ];
+
+/// The ML-DSA-65 half of the example approver's key: the key generated
+/// from the 32-byte seed that is the SHA-256 of the text
+/// `sag example key: Approver / ML-DSA-65`. Public for the same reason.
+pub const EXAMPLE_APPROVER_ML_DSA_65: [u8; crate::ML_DSA_65_KEY_LEN] =
+    crate::example_key::ML_DSA_65;
+
+/// The example approver's hybrid verifying key.
+pub fn example_approver_key() -> VerifyingKey {
+    VerifyingKey::Ed25519MlDsa65 {
+        ed25519: EXAMPLE_APPROVER_ED25519,
+        ml_dsa_65: EXAMPLE_APPROVER_ML_DSA_65.to_vec(),
+    }
+}
 
 fn external() -> Identity {
     Identity::External {
@@ -112,7 +126,7 @@ pub fn ledger_os() -> Netlist {
             (
                 "Approver".into(),
                 Principal {
-                    key: Some(EXAMPLE_APPROVER_KEY),
+                    key: Some(example_approver_key()),
                     ..principal(external())
                 },
             ),

@@ -39,6 +39,7 @@ extern crate alloc;
 
 mod digest;
 pub mod encode;
+mod example_key;
 pub mod examples;
 mod netlist;
 mod validate;
@@ -47,6 +48,7 @@ pub use digest::{sha256, Digest};
 pub use netlist::{
     Channel, ChannelId, Declassifier, DeclassifierId, DeclassifierKind, FlowTarget, Gate,
     GatePredicate, Identity, Instance, Invariant, Join, Labels, Netlist, Operation, Origin,
-    OriginId, ParamType, Principal, PrincipalId, Resource, Sink, SCHEMA_VERSION,
+    OriginId, ParamType, Principal, PrincipalId, Resource, Sink, VerifyingKey, ML_DSA_65_KEY_LEN,
+    SCHEMA_VERSION,
 };
 pub use validate::{NetlistError, ValidNetlist, Where};

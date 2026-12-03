@@ -26,7 +26,7 @@ use sag_ir::examples::{ledger_os, ledger_os_with_review};
 use sag_ir::{
     sha256, Channel, ChannelId, Declassifier, DeclassifierKind, Digest, FlowTarget, Gate,
     GatePredicate, Identity, Instance, Invariant, Join, Netlist, Operation, Origin, ParamType,
-    Principal, PrincipalId, Resource, Sink,
+    Principal, PrincipalId, Resource, Sink, VerifyingKey,
 };
 
 // ---- exact bytes ----
@@ -224,13 +224,13 @@ fn digest_is_sha256_of_the_whole_encoding() {
 /// added to the netlist was reproduced once by a separate Python script
 /// that writes the bytes from the format description in `encode.rs` and
 /// hashes them with `hashlib`. This value has not been re-derived that
-/// way. The encoding is 1495 bytes.
+/// way. The encoding is 3456 bytes.
 #[test]
 fn golden_digest_of_ledger_os() {
-    assert_eq!(ledger_os().encode().len(), 1495);
+    assert_eq!(ledger_os().encode().len(), 3456);
     assert_eq!(
         ledger_os().digest().to_string(),
-        "26740cef73c2520d58ddf1f3cf1ffe1876e9f11f4c507dbb77bae0173271ab6e"
+        "d4a906c5ee49226f5480dc1e6b6dcf966fb4434a3b76fa943744f0d0d29d5815"
     );
 }
 
@@ -450,24 +450,43 @@ fn variants() -> Variants {
         );
     });
     v.add(REVIEW, "key added", |n| {
-        n.principals.get_mut(&"Writer".into()).unwrap().key = Some([7; 32]);
+        n.principals.get_mut(&"Writer".into()).unwrap().key = Some(key_filled(7, 1952));
     });
     v.add(REVIEW, "all-zero key added", |n| {
-        n.principals.get_mut(&"Writer".into()).unwrap().key = Some([0; 32]);
+        n.principals.get_mut(&"Writer".into()).unwrap().key = Some(key_filled(0, 1952));
     });
     v.add(REVIEW, "key removed", |n| {
         n.principals.get_mut(&"Approver".into()).unwrap().key = None;
     });
-    v.add(REVIEW, "key changed in its last bit", |n| {
-        let key = n
-            .principals
-            .get_mut(&"Approver".into())
-            .unwrap()
-            .key
-            .as_mut()
-            .unwrap();
-        key[31] ^= 1;
+    v.add(REVIEW, "classical half changed in its last bit", |n| {
+        let VerifyingKey::Ed25519MlDsa65 { ed25519, .. } = approver_key(n);
+        ed25519[31] ^= 1;
     });
+    v.add(REVIEW, "post-quantum half changed in its last bit", |n| {
+        let VerifyingKey::Ed25519MlDsa65 { ml_dsa_65, .. } = approver_key(n);
+        *ml_dsa_65.last_mut().unwrap() ^= 1;
+    });
+    v.add(REVIEW, "post-quantum half changed in its first bit", |n| {
+        let VerifyingKey::Ed25519MlDsa65 { ml_dsa_65, .. } = approver_key(n);
+        ml_dsa_65[0] ^= 0x80;
+    });
+    v.add(REVIEW, "post-quantum half shortened by a byte", |n| {
+        let VerifyingKey::Ed25519MlDsa65 { ml_dsa_65, .. } = approver_key(n);
+        ml_dsa_65.pop();
+    });
+    v.add(REVIEW, "post-quantum half emptied", |n| {
+        let VerifyingKey::Ed25519MlDsa65 { ml_dsa_65, .. } = approver_key(n);
+        ml_dsa_65.clear();
+    });
+    v.add(
+        REVIEW,
+        "a byte moved from one half's end to nowhere and a zero added",
+        |n| {
+            let VerifyingKey::Ed25519MlDsa65 { ml_dsa_65, .. } = approver_key(n);
+            ml_dsa_65.pop();
+            ml_dsa_65.insert(0, 0);
+        },
+    );
     v.add(REVIEW, "key moved to another principal", |n| {
         let key = n.principals.get_mut(&"Approver".into()).unwrap().key.take();
         n.principals.get_mut(&"Operator".into()).unwrap().key = key;
@@ -1974,4 +1993,20 @@ fn random_netlists_encode_injectively() {
         unequal > 10_000,
         "only {unequal} unequal pairs: the test is too weak"
     );
+}
+
+fn key_filled(fill: u8, len: usize) -> VerifyingKey {
+    VerifyingKey::Ed25519MlDsa65 {
+        ed25519: [fill; 32],
+        ml_dsa_65: vec![fill; len],
+    }
+}
+
+fn approver_key(n: &mut Netlist) -> &mut VerifyingKey {
+    n.principals
+        .get_mut(&"Approver".into())
+        .unwrap()
+        .key
+        .as_mut()
+        .unwrap()
 }

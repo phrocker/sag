@@ -352,8 +352,8 @@ fn an_approval_is_whatever_the_approvers_key_signed_and_nothing_else() {
         nonce: 7,
     };
     let digest = s.digest();
-    let sign = |ask: &Ask| key_of("Approver").sign(&ask.statement(&digest)).0;
-    let genuine = sign(&good);
+    let genuine = sign("Approver", &good.statement(&digest));
+    assert_eq!(genuine.len(), sag_evidence::hybrid::SIGNATURE_LEN);
 
     // Signed by anyone but the approver.
     for forger in ["Writer", "Analyst", "Operator", "Reviewer", "approver"] {
@@ -363,15 +363,51 @@ fn an_approval_is_whatever_the_approvers_key_signed_and_nothing_else() {
             "{forger} signed it"
         );
     }
-    // No signature, and every single bit of the genuine one flipped.
-    assert_eq!(s.apply(good.with([0; 64])), Err(Violation::BadSignature));
-    for bit in 0..512 {
-        let mut bent = genuine;
-        bent[bit / 8] ^= 1 << (bit % 8);
+    // No signature at all, and nothing but zeroes.
+    assert_eq!(s.apply(good.with(Vec::new())), Err(Violation::BadSignature));
+    assert_eq!(
+        s.apply(good.with(vec![0; genuine.len()])),
+        Err(Violation::BadSignature)
+    );
+    // One bit flipped in each byte of the genuine one, classical half and
+    // post-quantum half alike.
+    for byte in 0..genuine.len() {
+        let mut bent = genuine.clone();
+        bent[byte] ^= 1 << (byte % 8);
         assert_eq!(
             s.apply(good.with(bent)),
             Err(Violation::BadSignature),
-            "bit {bit} flipped"
+            "byte {byte} bent"
+        );
+    }
+    // Half a signature is no signature: the genuine classical half alone,
+    // the genuine post-quantum half alone, and each beside the other half
+    // of a forger's signature over the same statement. An attacker who
+    // could forge only Ed25519, or only ML-DSA, gets nothing.
+    let forged = sign("Writer", &good.statement(&digest));
+    let (classical, post_quantum) = genuine.split_at(64);
+    let (forged_classical, forged_post_quantum) = forged.split_at(64);
+    for (what, attempt) in [
+        ("the classical half alone", classical.to_vec()),
+        ("the post-quantum half alone", post_quantum.to_vec()),
+        (
+            "a forged post-quantum half",
+            [classical, forged_post_quantum].concat(),
+        ),
+        (
+            "a forged classical half",
+            [forged_classical, post_quantum].concat(),
+        ),
+        (
+            "the halves in the other order",
+            [post_quantum, classical].concat(),
+        ),
+        ("a byte added", [genuine.as_slice(), &[0]].concat()),
+    ] {
+        assert_eq!(
+            s.apply(good.with(attempt)),
+            Err(Violation::BadSignature),
+            "{what}"
         );
     }
     // The genuine signature presented with any one field changed.
@@ -414,15 +450,13 @@ fn an_approval_is_whatever_the_approvers_key_signed_and_nothing_else() {
     ];
     for (what, ask) in &changed {
         assert_eq!(
-            s.apply(ask.with(genuine)),
+            s.apply(ask.with(genuine.clone())),
             Err(Violation::BadSignature),
             "{what}"
         );
     }
     // The approver's signature made under another system.
-    let under_review = key_of("Approver")
-        .sign(&good.statement(&review().digest()))
-        .0;
+    let under_review = sign("Approver", &good.statement(&review().digest()));
     assert_ne!(review().digest(), digest);
     assert_eq!(
         s.apply(good.with(under_review)),
@@ -432,9 +466,9 @@ fn an_approval_is_whatever_the_approvers_key_signed_and_nothing_else() {
     assert!(s.approvals().is_empty());
 
     // The genuine one is accepted, once.
-    assert_eq!(s.apply(good.with(genuine)), Ok(()));
+    assert_eq!(s.apply(good.with(genuine.clone())), Ok(()));
     assert_eq!(
-        s.apply(good.with(genuine)),
+        s.apply(good.with(genuine.clone())),
         Err(Violation::ApprovalReplayed)
     );
     assert_eq!(s.approvals().len(), 1);
@@ -443,14 +477,14 @@ fn an_approval_is_whatever_the_approvers_key_signed_and_nothing_else() {
     offer(&mut s, writer, append("acct-7"), ApprovalId(0)).unwrap();
     s.apply(Event::Dispatch(last(&s))).unwrap();
     assert_eq!(
-        s.apply(good.with(genuine)),
+        s.apply(good.with(genuine.clone())),
         Err(Violation::ApprovalReplayed)
     );
     // Not even after a crash and a new request: the statement names the
     // old request, and the record of what was presented survives.
     s.apply(Event::Crash).unwrap();
     assert_eq!(
-        s.apply(good.with(genuine)),
+        s.apply(good.with(genuine.clone())),
         Err(Violation::ApprovalReplayed)
     );
     // The approver may approve the same thing again on purpose: a new
@@ -565,7 +599,7 @@ fn the_statement_names_every_field_and_starts_with_its_own_domain() {
     // verifying. It must only ever change on purpose.
     assert_eq!(
         sag_ir::Digest::of(statement).to_string(),
-        "7a9680ccd7911697aa4ec05b496e90cc08842a45a9a764f0072ef76aa8e503e8"
+        "dd76f1293ead4181ca4c235b0c0ee4373e82984ad0209e9784079849f080d3f7"
     );
 }
 
@@ -588,7 +622,7 @@ fn an_approval_signed_for_one_gate_is_no_use_at_another() {
         ..ask.clone()
     };
     assert_eq!(
-        s.apply(at_audit.with(for_commit)),
+        s.apply(at_audit.with(for_commit.clone())),
         Err(Violation::BadSignature)
     );
     assert_eq!(s.apply(ask.with(for_commit)), Ok(()));

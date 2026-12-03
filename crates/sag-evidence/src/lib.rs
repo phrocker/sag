@@ -1,7 +1,7 @@
 //! Signatures over SAG statements.
 //!
 //! SAG wants continuation and approval to be checkable by anyone who holds
-//! a public key: a verifier checks an Ed25519 signature over a canonical
+//! a public key: a verifier checks a signature over a canonical
 //! statement, and that statement includes the digest of the netlist it was
 //! made under. This crate is the signature half. The statement half is
 //! [`sag_ir::encode`], re-exported here as [`encode`], and
@@ -9,6 +9,9 @@
 //!
 //! # What is here
 //!
+//! * [`hybrid`]: what SAG actually uses. A signature is Ed25519 and
+//!   ML-DSA-65 (FIPS 204) together, and both must verify, so that a forger
+//!   has to break both the elliptic curve and the lattice scheme.
 //! * [`verify`]: strict Ed25519 verification of a message under a public
 //!   key. It returns `false` for anything it does not accept, including
 //!   bytes that are not a key at all, and does not panic.
@@ -39,6 +42,10 @@
 //! workspace. It is still `no_std`.
 
 #![no_std]
+
+extern crate alloc;
+
+pub mod hybrid;
 
 use core::fmt;
 

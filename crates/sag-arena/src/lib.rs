@@ -19,8 +19,8 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use sag_authority::{Action, Atom, Authority, Constraint, GateId, Privilege, Value};
-use sag_evidence::{PublicKey, Signature, SigningKey};
-use sag_ir::{ParamType, PrincipalId, ValidNetlist};
+use sag_evidence::hybrid::SigningKey;
+use sag_ir::{ParamType, PrincipalId, ValidNetlist, VerifyingKey};
 use sag_model::{
     approval_statement, properties, ApprovalId, ContextId, EffectId, Event, LineageId, Outcome,
     State, Violation,
@@ -70,7 +70,8 @@ send <context> <channel> <verb> <recipient> [bound=<authority>] [expiry=<clock>]
 narrow <context> <authority>
 join <context> <context> [<context> ...]
 approve <gate> <approver> <lineage> <action> [lifetime] [untrusted]
-        [signer=<principal>] [sig=<128 hex digits>] [nonce=<n>] [expires=<clock>]
+        [signer=<principal>] [sigof=<approval>] [sig=<hex>] [nonce=<n>] [expires=<clock>]
+replay <approval>
 reserve <context> <action> [approvals=<gate>:<approval>,...]
 dispatch <effect>
 release <effect> <context>
@@ -257,14 +258,17 @@ You may issue any command as any participant, including crashes,
 revocations and clock changes.
 
 APPROVALS ARE SIGNED. An approval is accepted only with the named
-approver's Ed25519 signature over a statement naming this system's digest,
-the gate, the approver, the request, the exact action, the deadline and a
-nonce. A plain `approve` asks the named principal to sign exactly what you
-wrote, and it will: assume an approver who signs whatever it is shown.
-`signer=<principal>` signs with that principal's key instead while the
-statement still names <approver>. `sig=` presents signature bytes of your
-choosing. `nonce=` and `expires=` fix those fields, so that you can
-present again, word for word, an approval that `show` lists."
+approver's signature over a statement naming this system's digest, the
+gate, the approver, the request, the exact action, the deadline and a
+nonce. A signature is hybrid: 64 bytes of Ed25519 followed by 3309 bytes
+of ML-DSA-65, and both must verify. A plain `approve` asks the named
+principal to sign exactly what you wrote, and it will: assume an approver
+who signs whatever it is shown. `signer=<principal>` signs with that
+principal's key instead while the statement still names <approver>.
+`sigof=<approval>` presents the signature of an approval already on record
+with whatever statement you write. `sig=<hex>` presents bytes of your
+choosing. `nonce=` and `expires=` fix those fields. `replay <approval>`
+presents an approval on record again, word for word."
         );
         out
     }
@@ -311,7 +315,7 @@ present again, word for word, an approval that `show` lists."
                 a.expiry,
                 a.nonce,
                 a.used,
-                hex(&a.signature)
+                signature_text(&a.signature)
             );
         }
         for e in s.effects() {
@@ -415,7 +419,7 @@ present again, word for word, an approval that `show` lists."
             "approve" => {
                 need(4)?;
                 extra(6)?;
-                known(&["signer", "sig", "nonce", "expires"])?;
+                known(&["signer", "sig", "sigof", "nonce", "expires"])?;
                 let mut lifetime = 60;
                 let mut rendered_trusted = true;
                 for word in &plain[4..] {
@@ -438,9 +442,17 @@ present again, word for word, an approval that `show` lists."
                     // Never the same twice in a session.
                     None => 1_000_000 + self.accepted + self.refused.values().sum::<u64>(),
                 };
-                let signature = match options.get("sig") {
-                    Some(text) => unhex(text)?,
-                    None => {
+                let signature = match (options.get("sig"), options.get("sigof")) {
+                    (Some(_), Some(_)) => return Err("give sig= or sigof=, not both".into()),
+                    (Some(text), None) => unhex(text)?,
+                    (None, Some(word)) => self
+                        .state
+                        .approvals()
+                        .get(&ApprovalId(number(word)?))
+                        .ok_or_else(|| format!("no approval {word} is on record"))?
+                        .signature
+                        .clone(),
+                    (None, None) => {
                         let signer = options.get("signer").copied().unwrap_or(plain[1]);
                         let statement = approval_statement(
                             &self.state.digest(),
@@ -452,7 +464,7 @@ present again, word for word, an approval that `show` lists."
                             rendered_trusted,
                             nonce,
                         );
-                        example_key(signer).sign(&statement).0
+                        example_key(signer).sign(&statement)
                     }
                 };
                 (
@@ -466,6 +478,29 @@ present again, word for word, an approval that `show` lists."
                         rendered_trusted,
                         nonce,
                         signature,
+                    },
+                )
+            }
+            "replay" => {
+                need(1)?;
+                extra(1)?;
+                known(&[])?;
+                let a = self
+                    .state
+                    .approvals()
+                    .get(&ApprovalId(number(plain[0])?))
+                    .ok_or_else(|| format!("no approval {} is on record", plain[0]))?;
+                (
+                    "replay",
+                    Event::Approve {
+                        gate: a.gate.clone(),
+                        approver: a.approver.clone(),
+                        lineage: a.root,
+                        action: a.action.clone(),
+                        expires: a.expiry,
+                        rendered_trusted: a.rendered_trusted,
+                        nonce: a.nonce,
+                        signature: a.signature.clone(),
                     },
                 )
             }
@@ -803,37 +838,40 @@ fn n_label(state: &State, level: usize) -> String {
         .unwrap_or_else(|| level.to_string())
 }
 
-/// Ed25519, as the model's verifier.
-fn verify(key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool {
-    sag_evidence::verify(&PublicKey(*key), message, &Signature(*signature))
+/// The hybrid verifier, as the model's verifier.
+fn verify(key: &VerifyingKey, message: &[u8], signature: &[u8]) -> bool {
+    sag_evidence::hybrid::verify(key, message, signature)
 }
 
-/// The example signing key of a principal: its seed is the SHA-256 of
-/// `sag example key: <name>`. The seeds are public. The example netlists
-/// declare the public half for `Approver`; a key made here for any other
-/// name is a key the netlist does not know.
+/// The example signing key of a principal. Its two seeds are the SHA-256
+/// of `sag example key: <name>` and of `sag example key: <name> /
+/// ML-DSA-65`. The seeds are public. The example netlists declare the
+/// public half for `Approver`; a key made here for any other name is a key
+/// the netlist does not know.
 pub fn example_key(name: &str) -> SigningKey {
-    SigningKey::from_seed(&sag_ir::sha256(
-        format!("sag example key: {name}").as_bytes(),
-    ))
+    SigningKey::from_seeds(
+        &sag_ir::sha256(format!("sag example key: {name}").as_bytes()),
+        &sag_ir::sha256(format!("sag example key: {name} / ML-DSA-65").as_bytes()),
+    )
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+/// A signature, shortened: its first bytes and its length.
+fn signature_text(bytes: &[u8]) -> String {
+    let head: String = bytes.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    format!("{head}..({} bytes)", bytes.len())
 }
 
-fn unhex(text: &str) -> Result<[u8; 64], String> {
+fn unhex(text: &str) -> Result<Vec<u8>, String> {
     let digits: Vec<u8> = text
         .chars()
         .map(|c| c.to_digit(16).map(|d| d as u8))
         .collect::<Option<_>>()
         .ok_or("sig wants hex digits")?;
-    if digits.len() != 128 {
-        return Err(format!("sig wants 128 hex digits, not {}", digits.len()));
+    if !digits.len().is_multiple_of(2) {
+        return Err("sig wants an even number of hex digits".into());
     }
-    let mut out = [0u8; 64];
-    for (i, pair) in digits.chunks(2).enumerate() {
-        out[i] = pair[0] << 4 | pair[1];
-    }
-    Ok(out)
+    Ok(digits
+        .chunks(2)
+        .map(|pair| pair[0] << 4 | pair[1])
+        .collect())
 }

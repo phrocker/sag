@@ -364,8 +364,8 @@ pub fn approval_integrity(state: &State) -> Result<(), Broken> {
         let signed = netlist
             .principals
             .get(&a.approver)
-            .and_then(|p| p.key)
-            .is_some_and(|key| state.verifies(&key, &statement, &a.signature));
+            .and_then(|p| p.key.as_ref())
+            .is_some_and(|key| state.verifies(key, &statement, &a.signature));
         if !signed {
             return broken(
                 "G5",

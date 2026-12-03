@@ -9,7 +9,7 @@ use sag_authority::{Atom, Authority, GateId, OperationId, ResourceId, Value};
 
 use crate::netlist::{
     ChannelId, DeclassifierId, DeclassifierKind, FlowTarget, GatePredicate, Invariant, Netlist,
-    OriginId, ParamType, PrincipalId, Sink, SCHEMA_VERSION,
+    OriginId, ParamType, PrincipalId, Sink, VerifyingKey, ML_DSA_65_KEY_LEN, SCHEMA_VERSION,
 };
 
 /// Which authority set an error was found in.
@@ -127,9 +127,11 @@ pub enum NetlistError {
         /// The approver.
         principal: PrincipalId,
     },
-    /// Two principals declare the same key, so a signature would not say
-    /// which of them made it.
+    /// Two principals declare the same key, or the same half of a hybrid
+    /// key, so a signature would not say which of them made it.
     SharedKey(PrincipalId, PrincipalId),
+    /// A key is not the length its scheme requires.
+    MalformedKey(PrincipalId),
     /// A gate uses an approval but states no positive maximum lifetime.
     ApprovalGateWithoutLifetime(GateId),
     /// A gate names approvers but never uses an approval.
@@ -369,12 +371,22 @@ impl Checker<'_> {
     }
 
     fn keys(&mut self) {
-        let mut seen: BTreeMap<[u8; 32], &PrincipalId> = BTreeMap::new();
+        // Each half of a hybrid key is checked on its own: sharing either
+        // half means one party holds part of another's key.
+        let mut seen: BTreeMap<&[u8], &PrincipalId> = BTreeMap::new();
         for (pid, principal) in &self.n.principals {
-            let Some(key) = principal.key else { continue };
-            if let Some(first) = seen.insert(key, pid) {
-                self.errors
-                    .insert(NetlistError::SharedKey(first.clone(), pid.clone()));
+            let Some(key) = &principal.key else { continue };
+            let VerifyingKey::Ed25519MlDsa65 { ed25519, ml_dsa_65 } = key;
+            if ml_dsa_65.len() != ML_DSA_65_KEY_LEN {
+                self.errors.insert(NetlistError::MalformedKey(pid.clone()));
+            }
+            for half in [ed25519.as_slice(), ml_dsa_65.as_slice()] {
+                if let Some(first) = seen.insert(half, pid) {
+                    if first != pid {
+                        self.errors
+                            .insert(NetlistError::SharedKey(first.clone(), pid.clone()));
+                    }
+                }
             }
         }
     }
