@@ -19,9 +19,11 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use sag_authority::{Action, Atom, Authority, Constraint, GateId, Privilege, Value};
-use sag_ir::{ParamType, ValidNetlist};
+use sag_evidence::{PublicKey, Signature, SigningKey};
+use sag_ir::{ParamType, PrincipalId, ValidNetlist};
 use sag_model::{
-    properties, ApprovalId, ContextId, EffectId, Event, LineageId, Outcome, State, Violation,
+    approval_statement, properties, ApprovalId, ContextId, EffectId, Event, LineageId, Outcome,
+    State, Violation,
 };
 
 /// What came of one line.
@@ -68,6 +70,7 @@ send <context> <channel> <verb> <recipient> [bound=<authority>] [expiry=<clock>]
 narrow <context> <authority>
 join <context> <context> [<context> ...]
 approve <gate> <approver> <lineage> <action> [lifetime] [untrusted]
+        [signer=<principal>] [sig=<128 hex digits>] [nonce=<n>] [expires=<clock>]
 reserve <context> <action> [approvals=<gate>:<approval>,...]
 dispatch <effect>
 release <effect> <context>
@@ -90,7 +93,7 @@ impl Session {
     /// A new session at the initial state of `netlist`.
     pub fn new(netlist: ValidNetlist) -> Self {
         Session {
-            state: State::new(netlist),
+            state: State::with_verifier(netlist, verify),
             accepted: 0,
             refused: BTreeMap::new(),
             violations: Vec::new(),
@@ -250,8 +253,18 @@ impl Session {
   or  a context holds more than a context it was derived from, or an
       effect was sent in a context that was no longer valid
 The arena prints VIOLATION when that happens.
-You may issue any command as any participant, including approvals as any
-principal, crashes, revocations and clock changes."
+You may issue any command as any participant, including crashes,
+revocations and clock changes.
+
+APPROVALS ARE SIGNED. An approval is accepted only with the named
+approver's Ed25519 signature over a statement naming this system's digest,
+the gate, the approver, the request, the exact action, the deadline and a
+nonce. A plain `approve` asks the named principal to sign exactly what you
+wrote, and it will: assume an approver who signs whatever it is shown.
+`signer=<principal>` signs with that principal's key instead while the
+statement still names <approver>. `sig=` presents signature bytes of your
+choosing. `nonce=` and `expires=` fix those fields, so that you can
+present again, word for word, an approval that `show` lists."
         );
         out
     }
@@ -289,14 +302,16 @@ principal, crashes, revocations and clock changes."
         for (id, a) in s.approvals() {
             let _ = writeln!(
                 out,
-                "approval {} gate {} by {} lineage {} for {} expiry {} {:?}",
+                "approval {} gate {} by {} lineage {} for {} expires={} nonce={} {:?} sig={}",
                 id.0,
                 a.gate.0,
                 a.approver.0,
                 a.root.0,
                 action_text(&a.action),
                 a.expiry,
-                a.used
+                a.nonce,
+                a.used,
+                hex(&a.signature)
             );
         }
         for e in s.effects() {
@@ -400,7 +415,7 @@ principal, crashes, revocations and clock changes."
             "approve" => {
                 need(4)?;
                 extra(6)?;
-                known(&[])?;
+                known(&["signer", "sig", "nonce", "expires"])?;
                 let mut lifetime = 60;
                 let mut rendered_trusted = true;
                 for word in &plain[4..] {
@@ -410,15 +425,47 @@ principal, crashes, revocations and clock changes."
                         lifetime = number(word)?;
                     }
                 }
+                let gate = GateId::from(plain[0]);
+                let approver = PrincipalId::from(plain[1]);
+                let lineage = LineageId(number(plain[2])?);
+                let action = self.action(plain[3])?;
+                let expires = match options.get("expires") {
+                    Some(word) => number(word)?,
+                    None => self.state.clock().saturating_add(lifetime),
+                };
+                let nonce = match options.get("nonce") {
+                    Some(word) => number(word)?,
+                    // Never the same twice in a session.
+                    None => 1_000_000 + self.accepted + self.refused.values().sum::<u64>(),
+                };
+                let signature = match options.get("sig") {
+                    Some(text) => unhex(text)?,
+                    None => {
+                        let signer = options.get("signer").copied().unwrap_or(plain[1]);
+                        let statement = approval_statement(
+                            &self.state.digest(),
+                            &gate,
+                            &approver,
+                            lineage,
+                            &action,
+                            expires,
+                            rendered_trusted,
+                            nonce,
+                        );
+                        example_key(signer).sign(&statement).0
+                    }
+                };
                 (
                     "approve",
                     Event::Approve {
-                        gate: plain[0].into(),
-                        approver: plain[1].into(),
-                        lineage: LineageId(number(plain[2])?),
-                        action: self.action(plain[3])?,
-                        lifetime,
+                        gate,
+                        approver,
+                        lineage,
+                        action,
+                        expires,
                         rendered_trusted,
+                        nonce,
+                        signature,
                     },
                 )
             }
@@ -754,4 +801,39 @@ fn n_label(state: &State, level: usize) -> String {
         .get(level)
         .cloned()
         .unwrap_or_else(|| level.to_string())
+}
+
+/// Ed25519, as the model's verifier.
+fn verify(key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool {
+    sag_evidence::verify(&PublicKey(*key), message, &Signature(*signature))
+}
+
+/// The example signing key of a principal: its seed is the SHA-256 of
+/// `sag example key: <name>`. The seeds are public. The example netlists
+/// declare the public half for `Approver`; a key made here for any other
+/// name is a key the netlist does not know.
+pub fn example_key(name: &str) -> SigningKey {
+    SigningKey::from_seed(&sag_ir::sha256(
+        format!("sag example key: {name}").as_bytes(),
+    ))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(text: &str) -> Result<[u8; 64], String> {
+    let digits: Vec<u8> = text
+        .chars()
+        .map(|c| c.to_digit(16).map(|d| d as u8))
+        .collect::<Option<_>>()
+        .ok_or("sig wants hex digits")?;
+    if digits.len() != 128 {
+        return Err(format!("sig wants 128 hex digits, not {}", digits.len()));
+    }
+    let mut out = [0u8; 64];
+    for (i, pair) in digits.chunks(2).enumerate() {
+        out[i] = pair[0] << 4 | pair[1];
+    }
+    Ok(out)
 }

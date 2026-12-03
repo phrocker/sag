@@ -38,6 +38,18 @@
 //! uncertain effect keeps its approval spent: uncertainty is never treated
 //! as "did not happen".
 //!
+//! # Who approved
+//!
+//! An approval is a signed statement. The model accepts one only if the
+//! signature verifies, under the key the netlist declares for the named
+//! approver, over a statement that names the netlist's digest, the gate,
+//! the approver, the root request, the exact action, the deadline and a
+//! nonce. A statement presented twice is one approval. The model holds no
+//! cryptography: the verifier is passed in ([`State::with_verifier`]), and
+//! a state made without one accepts no approval at all. What remains
+//! assumed is that the approver's key is held only by the approver and
+//! that the verifier is sound.
+//!
 //! # Integrity
 //!
 //! A domain is what reads and can be misled: a principal on one request,
@@ -59,8 +71,8 @@
 //!
 //! - Confidentiality, declassification and budgets (R4, and the rest of
 //!   R5) are not modeled.
-//! - Who is approving is taken as given. Establishing it is the job of
-//!   the signed artifact format and the runtime.
+//! - Only approvals are signed. A continuation is not yet a signed
+//!   artifact; that format is RFC-0002.
 //!
 //! Until then this crate supports claims about containment, escalation,
 //! injection containment, approval integrity and attribution only.
@@ -77,6 +89,7 @@ mod state;
 
 pub use accept::{accept, Candidate, Reject};
 pub use state::{
-    step, Approval, ApprovalId, ApprovalUse, Context, ContextId, Domain, Effect, EffectId,
-    EffectStatus, Event, LineageId, Outcome, Stamp, State, Via, Violation,
+    approval_statement, step, Approval, ApprovalId, ApprovalUse, Context, ContextId, Domain,
+    Effect, EffectId, EffectStatus, Event, LineageId, Outcome, Stamp, State, Verify, Via,
+    Violation, APPROVAL_DOMAIN,
 };

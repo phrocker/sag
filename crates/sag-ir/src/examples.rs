@@ -15,8 +15,19 @@ fn principal(identity: Identity) -> Principal {
     Principal {
         identity,
         instance: Instance::PerRequest,
+        key: None,
     }
 }
+
+/// The public key of the example approver.
+///
+/// It belongs to the Ed25519 key whose 32-byte seed is the SHA-256 of the
+/// text `sag example key: Approver`. The seed is public, so this key
+/// protects nothing: it exists so that examples and tests can sign.
+pub const EXAMPLE_APPROVER_KEY: [u8; 32] = [
+    0x95, 0x12, 0x1e, 0x99, 0x13, 0x5f, 0xf1, 0x4b, 0x3b, 0xfc, 0xd3, 0xb3, 0xbb, 0x10, 0xfe, 0x56,
+    0xec, 0xc4, 0x46, 0xdd, 0x8c, 0xf8, 0x53, 0x28, 0xc6, 0x2d, 0xa7, 0x32, 0x7e, 0x72, 0x7d, 0x8d,
+];
 
 fn external() -> Identity {
     Identity::External {
@@ -98,7 +109,13 @@ pub fn ledger_os() -> Netlist {
             ("Operator".into(), principal(external())),
             ("Analyst".into(), principal(Identity::Measured)),
             ("Writer".into(), principal(Identity::Measured)),
-            ("Approver".into(), principal(external())),
+            (
+                "Approver".into(),
+                Principal {
+                    key: Some(EXAMPLE_APPROVER_KEY),
+                    ..principal(external())
+                },
+            ),
         ]),
         resources: BTreeMap::from([("Ledger".into(), ledger), ("Model".into(), model)]),
         gates: BTreeMap::from([(

@@ -19,7 +19,7 @@ fn append(account: &str) -> Action {
 
 /// A state in which `Writer` holds the carried right to append.
 fn at_writer() -> (State, ContextId) {
-    let mut s = State::new(ledger());
+    let mut s = state(ledger());
     let analyst = originate(&mut s);
     let writer = send(&mut s, analyst, "analyst-to-writer", "propose", "Writer");
     (s, writer)
@@ -194,7 +194,7 @@ fn two_approval_gates() -> ValidNetlist {
 
 #[test]
 fn an_approval_is_for_one_gate_and_each_gate_needs_its_own() {
-    let mut s = State::new(two_approval_gates());
+    let mut s = state(two_approval_gates());
     let analyst = originate(&mut s);
     let writer = send(&mut s, analyst, "analyst-to-writer", "propose", "Writer");
     let a7 = append("acct-7");
@@ -236,50 +236,80 @@ fn an_approval_is_for_one_gate_and_each_gate_needs_its_own() {
 
 #[test]
 fn each_rule_for_giving_an_approval_refuses_on_its_own() {
-    let mut s = State::new(review());
+    let mut s = state(review());
     let analyst = originate(&mut s);
+    s.apply(Event::AdvanceTime(10)).unwrap();
     let root = s.context(analyst).unwrap().root;
-    let honest = |gate: &str, approver: &str, lineage: LineageId, lifetime: u64, seen: bool| {
-        Event::Approve {
-            gate: gate.into(),
-            approver: approver.into(),
-            lineage,
-            action: append("acct-7"),
-            lifetime,
-            rendered_trusted: seen,
-        }
+    let now = s.clock();
+    let good = Ask {
+        gate: "CommitGate".into(),
+        approver: "Approver".into(),
+        lineage: root,
+        action: append("acct-7"),
+        expires: now + 60,
+        seen: true,
+        nonce: 1,
+    };
+    let gate = |g: &str| Ask {
+        gate: g.into(),
+        ..good.clone()
+    };
+    let by = |p: &str| Ask {
+        approver: p.into(),
+        ..good.clone()
     };
     let cases = [
         (
-            honest("NoSuchGate", "Approver", root, 60, true),
+            gate("NoSuchGate").signed_by(&s, "Approver"),
             Violation::UnknownGate,
         ),
         (
-            honest("ReviewGate", "Approver", root, 60, true),
+            gate("ReviewGate").signed_by(&s, "Approver"),
             Violation::GateTakesNoApproval,
         ),
+        // A principal approving under its own name, with its own key.
         (
-            honest("CommitGate", "Writer", root, 60, true),
+            by("Writer").signed_by(&s, "Writer"),
             Violation::NotAnApprover,
         ),
         (
-            honest("CommitGate", "Analyst", root, 60, true),
+            by("Analyst").signed_by(&s, "Analyst"),
             Violation::NotAnApprover,
         ),
         (
-            honest("CommitGate", "Operator", root, 60, true),
+            by("Operator").signed_by(&s, "Operator"),
             Violation::NotAnApprover,
         ),
         (
-            honest("CommitGate", "Approver", root, 60, false),
+            Ask {
+                seen: false,
+                ..good.clone()
+            }
+            .signed_by(&s, "Approver"),
             Violation::UntrustedRender,
         ),
         (
-            honest("CommitGate", "Approver", root, 15 * 60 + 1, true),
+            Ask {
+                expires: now + 15 * 60 + 1,
+                ..good.clone()
+            }
+            .signed_by(&s, "Approver"),
             Violation::ApprovalTooLong,
         ),
         (
-            honest("CommitGate", "Approver", LineageId(root.0 + 1), 60, true),
+            Ask {
+                expires: now - 1,
+                ..good.clone()
+            }
+            .signed_by(&s, "Approver"),
+            Violation::ApprovalExpired,
+        ),
+        (
+            Ask {
+                lineage: LineageId(root.0 + 1),
+                ..good.clone()
+            }
+            .signed_by(&s, "Approver"),
             Violation::UnknownLineage,
         ),
     ];
@@ -288,14 +318,299 @@ fn each_rule_for_giving_an_approval_refuses_on_its_own() {
         assert_eq!(s.apply(event.clone()), Err(why), "{event:?}");
         assert_eq!(s, before);
     }
-    s.apply(honest("CommitGate", "Approver", root, 15 * 60, true))
+    let longest = Ask {
+        expires: now + 15 * 60,
+        nonce: 2,
+        ..good.clone()
+    };
+    s.apply(longest.signed_by(&s, "Approver"))
         .expect("the longest lifetime the gate allows");
-    s.apply(Event::AdvanceTime(u64::MAX - 10)).unwrap();
+    let ends_now = Ask {
+        expires: now,
+        nonce: 3,
+        ..good.clone()
+    };
+    s.apply(ends_now.signed_by(&s, "Approver"))
+        .expect("an approval good for this tick only");
+    assert_eq!(s.approvals().len(), 2);
+}
+
+#[test]
+fn an_approval_is_whatever_the_approvers_key_signed_and_nothing_else() {
+    let mut s = state(ledger());
+    let analyst = originate(&mut s);
+    let root = s.context(analyst).unwrap().root;
+    // A second request, so that "another request" names one that exists.
+    originate(&mut s);
+    let good = Ask {
+        gate: "CommitGate".into(),
+        approver: "Approver".into(),
+        lineage: root,
+        action: append("acct-7"),
+        expires: 60,
+        seen: true,
+        nonce: 7,
+    };
+    let digest = s.digest();
+    let sign = |ask: &Ask| key_of("Approver").sign(&ask.statement(&digest)).0;
+    let genuine = sign(&good);
+
+    // Signed by anyone but the approver.
+    for forger in ["Writer", "Analyst", "Operator", "Reviewer", "approver"] {
+        assert_eq!(
+            s.apply(good.signed_by(&s, forger)),
+            Err(Violation::BadSignature),
+            "{forger} signed it"
+        );
+    }
+    // No signature, and every single bit of the genuine one flipped.
+    assert_eq!(s.apply(good.with([0; 64])), Err(Violation::BadSignature));
+    for bit in 0..512 {
+        let mut bent = genuine;
+        bent[bit / 8] ^= 1 << (bit % 8);
+        assert_eq!(
+            s.apply(good.with(bent)),
+            Err(Violation::BadSignature),
+            "bit {bit} flipped"
+        );
+    }
+    // The genuine signature presented with any one field changed.
+    let changed: Vec<(&str, Ask)> = vec![
+        (
+            "another action",
+            Ask {
+                action: append("acct-9"),
+                ..good.clone()
+            },
+        ),
+        (
+            "another entry",
+            Ask {
+                action: action("Ledger", "append", &[("account", "acct-7"), ("entry", "x")]),
+                ..good.clone()
+            },
+        ),
+        (
+            "another request",
+            Ask {
+                lineage: LineageId(root.0 + 1),
+                ..good.clone()
+            },
+        ),
+        (
+            "a later deadline",
+            Ask {
+                expires: 61,
+                ..good.clone()
+            },
+        ),
+        (
+            "another nonce",
+            Ask {
+                nonce: 9,
+                ..good.clone()
+            },
+        ),
+    ];
+    for (what, ask) in &changed {
+        assert_eq!(
+            s.apply(ask.with(genuine)),
+            Err(Violation::BadSignature),
+            "{what}"
+        );
+    }
+    // The approver's signature made under another system.
+    let under_review = key_of("Approver")
+        .sign(&good.statement(&review().digest()))
+        .0;
+    assert_ne!(review().digest(), digest);
     assert_eq!(
-        s.apply(honest("CommitGate", "Approver", root, 60, true)),
-        Err(Violation::Overflow)
+        s.apply(good.with(under_review)),
+        Err(Violation::BadSignature),
+        "signed for LedgerOS with review, presented to LedgerOS"
+    );
+    assert!(s.approvals().is_empty());
+
+    // The genuine one is accepted, once.
+    assert_eq!(s.apply(good.with(genuine)), Ok(()));
+    assert_eq!(
+        s.apply(good.with(genuine)),
+        Err(Violation::ApprovalReplayed)
     );
     assert_eq!(s.approvals().len(), 1);
+    // Once spent, presenting it again does not bring it back.
+    let writer = send(&mut s, analyst, "analyst-to-writer", "propose", "Writer");
+    offer(&mut s, writer, append("acct-7"), ApprovalId(0)).unwrap();
+    s.apply(Event::Dispatch(last(&s))).unwrap();
+    assert_eq!(
+        s.apply(good.with(genuine)),
+        Err(Violation::ApprovalReplayed)
+    );
+    // Not even after a crash and a new request: the statement names the
+    // old request, and the record of what was presented survives.
+    s.apply(Event::Crash).unwrap();
+    assert_eq!(
+        s.apply(good.with(genuine)),
+        Err(Violation::ApprovalReplayed)
+    );
+    // The approver may approve the same thing again on purpose: a new
+    // nonce is a new statement.
+    let again = Ask {
+        nonce: 10,
+        ..good.clone()
+    };
+    assert_eq!(s.apply(again.signed_by(&s, "Approver")), Ok(()));
+    properties::check(&s).unwrap();
+}
+
+#[test]
+fn the_statement_names_every_field_and_starts_with_its_own_domain() {
+    let digest = ledger().digest();
+    let base = Ask {
+        gate: "CommitGate".into(),
+        approver: "Approver".into(),
+        lineage: LineageId(3),
+        action: append("acct-7"),
+        expires: 60,
+        seen: true,
+        nonce: 7,
+    };
+    let variants: Vec<(&str, Vec<u8>)> = vec![
+        ("the original", base.statement(&digest)),
+        ("another system", base.statement(&review().digest())),
+        (
+            "another gate",
+            Ask {
+                gate: "AuditGate".into(),
+                ..base.clone()
+            }
+            .statement(&digest),
+        ),
+        (
+            "another approver",
+            Ask {
+                approver: "Operator".into(),
+                ..base.clone()
+            }
+            .statement(&digest),
+        ),
+        (
+            "another request",
+            Ask {
+                lineage: LineageId(4),
+                ..base.clone()
+            }
+            .statement(&digest),
+        ),
+        (
+            "another action",
+            Ask {
+                action: append("acct-9"),
+                ..base.clone()
+            }
+            .statement(&digest),
+        ),
+        (
+            "another deadline",
+            Ask {
+                expires: 61,
+                ..base.clone()
+            }
+            .statement(&digest),
+        ),
+        (
+            "not seen through the trusted renderer",
+            Ask {
+                seen: false,
+                ..base.clone()
+            }
+            .statement(&digest),
+        ),
+        (
+            "another nonce",
+            Ask {
+                nonce: 8,
+                ..base.clone()
+            }
+            .statement(&digest),
+        ),
+        // Two fields swapped: the request number and the nonce.
+        (
+            "request and nonce swapped",
+            Ask {
+                lineage: LineageId(7),
+                nonce: 3,
+                ..base.clone()
+            }
+            .statement(&digest),
+        ),
+    ];
+    for (i, (a, x)) in variants.iter().enumerate() {
+        for (b, y) in &variants[i + 1..] {
+            assert_ne!(x, y, "{a} and {b} are the same statement");
+        }
+    }
+    let statement = &variants[0].1;
+    assert!(statement.starts_with(sag_model::APPROVAL_DOMAIN));
+    assert_eq!(sag_model::APPROVAL_DOMAIN, b"SAG-APPROVAL\0");
+    assert!(
+        !statement.starts_with(sag_ir::encode::NETLIST_DOMAIN)
+            && !ledger()
+                .netlist()
+                .encode()
+                .starts_with(sag_model::APPROVAL_DOMAIN),
+        "an approval statement and a netlist cannot be mistaken for each other"
+    );
+    // Pinned: a change here means every approval signed before stops
+    // verifying. It must only ever change on purpose.
+    assert_eq!(
+        sag_ir::Digest::of(statement).to_string(),
+        "7a9680ccd7911697aa4ec05b496e90cc08842a45a9a764f0072ef76aa8e503e8"
+    );
+}
+
+#[test]
+fn an_approval_signed_for_one_gate_is_no_use_at_another() {
+    let mut s = state(two_approval_gates());
+    let analyst = originate(&mut s);
+    let ask = Ask {
+        gate: "CommitGate".into(),
+        approver: "Approver".into(),
+        lineage: s.context(analyst).unwrap().root,
+        action: append("acct-7"),
+        expires: 60,
+        seen: true,
+        nonce: 1,
+    };
+    let for_commit = sign("Approver", &ask.statement(&s.digest()));
+    let at_audit = Ask {
+        gate: "AuditGate".into(),
+        ..ask.clone()
+    };
+    assert_eq!(
+        s.apply(at_audit.with(for_commit)),
+        Err(Violation::BadSignature)
+    );
+    assert_eq!(s.apply(ask.with(for_commit)), Ok(()));
+}
+
+#[test]
+fn a_state_with_no_verifier_accepts_no_approval() {
+    let mut s = State::new(ledger());
+    let analyst = originate(&mut s);
+    let ask = Ask {
+        gate: "CommitGate".into(),
+        approver: "Approver".into(),
+        lineage: s.context(analyst).unwrap().root,
+        action: append("acct-7"),
+        expires: 60,
+        seen: true,
+        nonce: 1,
+    };
+    assert_eq!(
+        s.apply(ask.signed_by(&s, "Approver")),
+        Err(Violation::BadSignature)
+    );
 }
 
 #[test]
@@ -381,7 +696,7 @@ fn a_context_that_dies_after_the_reservation_stops_the_dispatch() {
 
 #[test]
 fn revoking_one_request_stops_it_and_leaves_the_others_running() {
-    let mut s = State::new(ledger());
+    let mut s = state(ledger());
     let analyst1 = originate(&mut s);
     let writer1 = send(&mut s, analyst1, "analyst-to-writer", "propose", "Writer");
     let analyst2 = originate(&mut s);
@@ -665,7 +980,7 @@ fn a_crash_makes_what_was_in_flight_uncertain_and_cancels_the_rest() {
 
 #[test]
 fn an_approval_is_refused_where_none_is_needed() {
-    let mut s = State::new(review());
+    let mut s = state(review());
     let analyst = originate(&mut s);
     let writer = send(&mut s, analyst, "analyst-to-writer", "propose", "Writer");
     let a = approve(
@@ -767,7 +1082,7 @@ fn anyone_clears_up_a_reservation_whose_holder_is_gone() {
 
 #[test]
 fn ending_a_context_ends_everything_derived_from_it() {
-    let mut s = State::new(review());
+    let mut s = state(review());
     let analyst = originate(&mut s);
     let direct = send(&mut s, analyst, "analyst-to-writer", "propose", "Writer");
     let reviewer = send(&mut s, analyst, "analyst-to-reviewer", "review", "Reviewer");
@@ -839,7 +1154,7 @@ fn read(s: &mut State, context: ContextId) {
 
 #[test]
 fn a_domain_falls_to_the_level_of_what_it_reads_when_it_is_sent() {
-    let mut s = State::new(review());
+    let mut s = state(review());
     let analyst = originate(&mut s);
     assert_eq!(level(&s, analyst), TOP, "nothing has been read yet");
     let e = reserve(
@@ -857,7 +1172,7 @@ fn a_domain_falls_to_the_level_of_what_it_reads_when_it_is_sent() {
         "the model's output is untrusted"
     );
     // An append yields nothing and lowers nothing.
-    let mut t = State::new(ledger());
+    let mut t = state(ledger());
     let a = originate(&mut t);
     let w = send(&mut t, a, "analyst-to-writer", "propose", "Writer");
     invoke(&mut t, w, append("acct-7"), &["CommitGate"]).unwrap();
@@ -868,7 +1183,7 @@ fn a_domain_falls_to_the_level_of_what_it_reads_when_it_is_sent() {
 
 #[test]
 fn a_message_is_as_trusted_as_its_sender_when_it_was_sent() {
-    let mut s = State::new(review());
+    let mut s = state(review());
     let analyst = originate(&mut s);
     let early = send(&mut s, analyst, "analyst-to-writer", "propose", "Writer");
     assert_eq!(level(&s, early), TOP);
@@ -903,7 +1218,7 @@ fn a_message_is_as_trusted_as_its_sender_when_it_was_sent() {
 /// A request on which Analyst has read the ledger, sent on through
 /// Reviewer only.
 fn reviewed_after_a_read() -> (State, ContextId, ContextId) {
-    let mut s = State::new(review());
+    let mut s = state(review());
     let analyst = originate(&mut s);
     read(&mut s, analyst);
     let reviewer = send(&mut s, analyst, "analyst-to-reviewer", "review", "Reviewer");
@@ -931,7 +1246,7 @@ fn review_is_the_only_way_up_and_only_as_far_as_the_channel_vouches() {
 #[test]
 fn an_untrusted_message_stops_the_reviewed_route_and_review_does_not_lift_it() {
     // The direct, unreviewed message arrives first.
-    let mut s = State::new(review());
+    let mut s = state(review());
     let analyst = originate(&mut s);
     read(&mut s, analyst);
     let direct = send(&mut s, analyst, "analyst-to-writer", "propose", "Writer");
@@ -997,7 +1312,7 @@ fn an_untrusted_message_that_arrives_after_the_reservation_stops_the_dispatch() 
 fn what_a_long_lived_principal_reads_sticks_across_requests() {
     let mut n = sag_ir::examples::ledger_os_with_review();
     n.principals.get_mut(&"Writer".into()).unwrap().instance = sag_ir::Instance::LongLived;
-    let mut s = State::new(n.validate().expect("a long-lived writer is well-formed"));
+    let mut s = state(n.validate().expect("a long-lived writer is well-formed"));
     // Request 1 reaches the writer unreviewed, after a read.
     let analyst1 = originate(&mut s);
     read(&mut s, analyst1);

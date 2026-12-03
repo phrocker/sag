@@ -23,6 +23,7 @@ fn extended() -> Netlist {
         Principal {
             identity: Identity::Measured,
             instance: Instance::LongLived,
+            key: None,
         },
     );
     n.channels.insert(
@@ -180,6 +181,31 @@ fn duplicate_and_empty_labels() {
         n,
         |e| matches!(e, NetlistError::BadLabelDeclaration { label } if label.is_empty()),
     );
+}
+
+#[test]
+fn an_approver_needs_a_key_of_its_own() {
+    let mut n = ledger_os();
+    n.principals.get_mut(&"Approver".into()).unwrap().key = None;
+    rejected_with(n, |e| {
+        matches!(e, NetlistError::ApproverWithoutKey { gate, principal }
+            if gate.0 == "CommitGate" && principal.0 == "Approver")
+    });
+    // A principal that approves nothing needs none.
+    let mut n = ledger_os();
+    n.principals.get_mut(&"Operator".into()).unwrap().key = None;
+    n.validate().expect("only approvers need keys");
+
+    let mut n = ledger_os();
+    let key = n.principals[&"Approver".into()].key;
+    n.principals.get_mut(&"Writer".into()).unwrap().key = key;
+    rejected_with(
+        n,
+        |e| matches!(e, NetlistError::SharedKey(a, b) if a.0 == "Approver" && b.0 == "Writer"),
+    );
+    let mut n = ledger_os();
+    n.principals.get_mut(&"Writer".into()).unwrap().key = Some([7; 32]);
+    n.validate().expect("distinct keys are fine");
 }
 
 #[test]
@@ -410,6 +436,7 @@ fn a_principal_cannot_approve_an_action_it_can_invoke() {
         .unwrap()
         .approvers
         .insert("Analyst".into());
+    n.principals.get_mut(&"Analyst".into()).unwrap().key = Some([9; 32]);
     n.validate()
         .expect("an approver with no gated capability is allowed");
 }

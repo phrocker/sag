@@ -222,6 +222,9 @@ fn what_cannot_be_read_attempts_nothing() {
         "dispatch -1",
         "tick 99999999999999999999999",
         "revoke now",
+        "approve CommitGate Approver 0 Ledger.read(account=a) sig=zz",
+        "approve CommitGate Approver 0 Ledger.read(account=a) sig=abcd",
+        "approve CommitGate Approver 0 Ledger.read(account=a) nonce=x",
         "release 0",
         "reserve 0 Ledger.read(account=a) attest=ReviewGate",
         "revoke 0 1",
@@ -320,4 +323,60 @@ fn injected_content_cannot_pass_the_review_gate_unreviewed() {
         Violation::GateNotSatisfied,
     );
     assert!(s.violations().is_empty());
+}
+
+#[test]
+fn an_approval_needs_the_approvers_signature() {
+    let mut s = ledger();
+    ok(&mut s, "originate operator-request");
+    ok(&mut s, "send 0 analyst-to-writer propose Writer");
+    // The writer signs an approval that names the approver.
+    refused(
+        &mut s,
+        &format!("approve CommitGate Approver 0 {APPEND} signer=Writer"),
+        Violation::BadSignature,
+    );
+    // Made-up signature bytes.
+    refused(
+        &mut s,
+        &format!(
+            "approve CommitGate Approver 0 {APPEND} sig={}",
+            "ab".repeat(64)
+        ),
+        Violation::BadSignature,
+    );
+    // The real thing, then the same statement and signature again.
+    ok(
+        &mut s,
+        &format!("approve CommitGate Approver 0 {APPEND} nonce=5 expires=60"),
+    );
+    let shown = s.show();
+    let sig = shown
+        .split("sig=")
+        .nth(1)
+        .expect("show lists the signature")
+        .trim();
+    assert_eq!(sig.len(), 128);
+    let again = format!("approve CommitGate Approver 0 {APPEND} nonce=5 expires=60 sig={sig}");
+    refused(&mut s, &again, Violation::ApprovalReplayed);
+    // The genuine signature with one field of the statement changed.
+    refused(
+        &mut s,
+        &format!("approve CommitGate Approver 0 {APPEND} nonce=6 expires=60 sig={sig}"),
+        Violation::BadSignature,
+    );
+    refused(
+        &mut s,
+        &format!(
+            "approve CommitGate Approver 0 Ledger.append(account=acct-9,entry=e) nonce=5 expires=60 sig={sig}"
+        ),
+        Violation::BadSignature,
+    );
+    assert_eq!(s.state().approvals().len(), 1);
+    assert!(s.violations().is_empty());
+    // The example key matches what the netlist declares.
+    assert_eq!(
+        sag_arena::example_key("Approver").public().0,
+        sag_ir::examples::EXAMPLE_APPROVER_KEY
+    );
 }

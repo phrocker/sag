@@ -16,7 +16,9 @@ use alloc::string::String;
 use sag_authority::GateId;
 use sag_ir::{GatePredicate, Instance};
 
-use crate::state::{ApprovalUse, Context, ContextId, Domain, Effect, EffectStatus, State, Via};
+use crate::state::{
+    approval_statement, ApprovalUse, Context, ContextId, Domain, Effect, EffectStatus, State, Via,
+};
 
 /// A property that does not hold, and where.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -330,7 +332,8 @@ pub fn lifecycle(state: &State) -> Result<(), Broken> {
     Ok(())
 }
 
-/// G5, approval integrity: every effect that was sent had, for each gate
+/// G5, approval integrity: every approval on record carries its
+/// approver's signature, and every effect that was sent had, for each gate
 /// that takes an approval and is attached by its origin's grant, by its
 /// principal's capability or by any context on its path, one approval that names that gate, that exact action and that
 /// root request; was given by a declared approver, through the trusted
@@ -342,6 +345,40 @@ pub fn lifecycle(state: &State) -> Result<(), Broken> {
 /// [`injection_containment`].
 pub fn approval_integrity(state: &State) -> Result<(), Broken> {
     let netlist = state.netlist().netlist();
+    // Every approval on record, used or not, carries its approver's
+    // signature over its own statement under this netlist, and no two are
+    // the same statement.
+    let digest = state.netlist().digest();
+    let mut statements = BTreeSet::new();
+    for (id, a) in state.approvals() {
+        let statement = approval_statement(
+            &digest,
+            &a.gate,
+            &a.approver,
+            a.root,
+            &a.action,
+            a.expiry,
+            a.rendered_trusted,
+            a.nonce,
+        );
+        let signed = netlist
+            .principals
+            .get(&a.approver)
+            .and_then(|p| p.key)
+            .is_some_and(|key| state.verifies(&key, &statement, &a.signature));
+        if !signed {
+            return broken(
+                "G5",
+                format!("{id:?} is on record without its approver's signature"),
+            );
+        }
+        if !statements.insert(statement) {
+            return broken(
+                "G5",
+                format!("{id:?} is a signed statement that is already on record"),
+            );
+        }
+    }
     let mut holders = alloc::collections::BTreeMap::new();
     for (i, e) in state.effects().iter().enumerate() {
         if e.status == EffectStatus::Cancelled {

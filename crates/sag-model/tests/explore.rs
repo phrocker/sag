@@ -180,7 +180,7 @@ fn require_coverage(tally: &Tally, kinds: &[&str]) {
 fn exhaustive_search_of_ledger_os() {
     let depth = env("SAG_EXPLORE_DEPTH", 4);
     let mut tally = Tally::default();
-    exhaustive(&State::new(ledger()), depth, &mut tally);
+    exhaustive(&state(ledger()), depth, &mut tally);
     println!(
         "LedgerOS, depth {depth}: {} states; accepted {:?}; refused {:?}",
         tally.states, tally.accepted, tally.refused
@@ -202,7 +202,7 @@ fn exhaustive_search_from_two_routes_into_writer() {
     // tried, so joins, joined invocations and attempts to split or widen
     // the joined context are all exercised.
     let depth = env("SAG_EXPLORE_JOIN_DEPTH", 2);
-    let mut start = State::new(review());
+    let mut start = state(review());
     let analyst = originate(&mut start);
     send(
         &mut start,
@@ -241,7 +241,7 @@ fn exhaustive_search_from_an_approved_request() {
     // Every hostile sequence from here is tried, so reuse of an approval,
     // dispatch, release, every outcome and reconciliation are exercised.
     let depth = env("SAG_EXPLORE_EFFECT_DEPTH", 3);
-    let mut start = State::new(ledger());
+    let mut start = state(ledger());
     let analyst = originate(&mut start);
     let writer = send(
         &mut start,
@@ -284,7 +284,7 @@ fn exhaustive_search_from_a_reviewed_request_that_has_read() {
     // here a hostile participant can send the unreviewed message, read,
     // join, re-reserve and dispatch in every order.
     let depth = env("SAG_EXPLORE_INTEGRITY_DEPTH", 3);
-    let mut start = State::new(review());
+    let mut start = state(review());
     let analyst = originate(&mut start);
     let read = action("Ledger", "read", &[("account", "acct-7")]);
     invoke(&mut start, analyst, read, &[]).unwrap();
@@ -338,7 +338,7 @@ fn random_walks(netlist: sag_ir::ValidNetlist, seed: u64, tally: &mut Tally) {
     let steps = env("SAG_CHAOS_STEPS", 60);
     let mut r = Rng(seed);
     for _ in 0..walks {
-        let mut state = State::new(netlist.clone());
+        let mut state = state(netlist.clone());
         for _ in 0..steps {
             let mut events = hostile_events(&state);
             // Invalidating everything is always available and would end most
@@ -415,7 +415,7 @@ fn every_gated_effect_in_a_long_walk_names_its_gate() {
     // not bound to it.
     let mut r = Rng(0x5A6_2003);
     for _ in 0..env("SAG_CHAOS_WALKS", 300) {
-        let mut state = State::new(review());
+        let mut state = state(review());
         for _ in 0..env("SAG_CHAOS_STEPS", 60) {
             let mut events = hostile_events(&state);
             events.retain(|e| {
