@@ -13,6 +13,7 @@ members = [
     "crates/sag-wasm",
     "crates/sag-cli",
     "crates/sag-arena",
+    "crates/sag-evidence",
 ]
 
 [workspace.package]
@@ -42,3 +43,13 @@ sag-analysis = { path = "crates/sag-analysis" }
 sag-compiler = { path = "crates/sag-compiler" }
 sag-runtime = { path = "crates/sag-runtime" }
 sag-wasm = { path = "crates/sag-wasm" }
+sag-evidence = { path = "crates/sag-evidence" }
+
+# The Ed25519 arithmetic is too slow to stress-test unoptimized. This
+# changes how two external crates are compiled in dev and test builds and
+# nothing else.
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
