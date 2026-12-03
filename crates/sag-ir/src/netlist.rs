@@ -113,6 +113,9 @@ pub struct Principal {
     pub identity: Identity,
     /// Its instance lifetime.
     pub instance: Instance,
+    /// The Ed25519 public key its signatures verify under, if it signs
+    /// anything. Every approver must have one.
+    pub key: Option<[u8; 32]>,
 }
 
 /// The type of an operation parameter, as far as constraints care.

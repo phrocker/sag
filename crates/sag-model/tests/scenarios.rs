@@ -22,7 +22,7 @@ fn append7() -> sag_authority::Action {
 
 #[test]
 fn analyst_reads_within_the_grant_and_cannot_append() {
-    let mut s = State::new(ledger());
+    let mut s = state(ledger());
     let analyst = originate(&mut s);
     assert_eq!(s.context(analyst).unwrap().principal, "Analyst".into());
     assert_eq!(s.context(analyst).unwrap().via, Via::Origin);
@@ -49,7 +49,7 @@ fn analyst_reads_within_the_grant_and_cannot_append() {
 
 #[test]
 fn writer_appends_only_through_the_gate() {
-    let mut s = State::new(ledger());
+    let mut s = state(ledger());
     let analyst = originate(&mut s);
     let writer = send(&mut s, analyst, "analyst-to-writer", "propose", "Writer");
     let w = s.context(writer).unwrap();
@@ -92,7 +92,7 @@ fn writer_appends_only_through_the_gate() {
 
 #[test]
 fn a_dropped_right_does_not_come_back() {
-    let mut s = State::new(ledger());
+    let mut s = state(ledger());
     let analyst = originate(&mut s);
     // Analyst narrows to read only, then continues from the narrowed context.
     let read_only = Authority::from_privileges([Privilege::new(
@@ -156,7 +156,7 @@ fn continue_event(from: ContextId) -> Event {
 
 #[test]
 fn each_continuation_rule_refuses_on_its_own() {
-    let mut s = State::new(ledger());
+    let mut s = state(ledger());
     let analyst = originate(&mut s);
     let writer = send(&mut s, analyst, "analyst-to-writer", "propose", "Writer");
     let everything = everything(s.netlist());
@@ -314,7 +314,7 @@ fn each_continuation_rule_refuses_on_its_own() {
 
 #[test]
 fn removing_a_gate_while_continuing_is_an_expansion() {
-    let mut s = State::new(ledger());
+    let mut s = state(ledger());
     let analyst = originate(&mut s);
     let ungated = Authority::from_privileges([Privilege::new(
         "Ledger",
@@ -349,7 +349,7 @@ fn removing_a_gate_while_continuing_is_an_expansion() {
 #[test]
 fn expiry_revocation_crash_and_termination_each_invalidate() {
     let fresh = || {
-        let mut s = State::new(ledger());
+        let mut s = state(ledger());
         let analyst = originate(&mut s);
         (s, analyst)
     };
@@ -426,7 +426,7 @@ fn expiry_revocation_crash_and_termination_each_invalidate() {
 
 #[test]
 fn a_child_does_not_outlive_its_parent() {
-    let mut s = State::new(ledger());
+    let mut s = state(ledger());
     let analyst = originate(&mut s);
     s.apply(Event::AdvanceTime(40)).unwrap();
     let writer = send(&mut s, analyst, "analyst-to-writer", "propose", "Writer");
@@ -455,7 +455,7 @@ fn two_routes(s: &mut State) -> (ContextId, ContextId) {
 
 #[test]
 fn a_join_needs_every_gate_from_every_branch() {
-    let mut s = State::new(review());
+    let mut s = state(review());
     let (direct, reviewed) = two_routes(&mut s);
     assert_eq!(
         s.context(direct)
@@ -497,7 +497,7 @@ fn a_join_needs_every_gate_from_every_branch() {
 
 #[test]
 fn a_join_takes_the_earliest_expiry() {
-    let mut s = State::new(review());
+    let mut s = state(review());
     let analyst = originate(&mut s);
     let direct = send(&mut s, analyst, "analyst-to-writer", "propose", "Writer");
     let reviewer = send(&mut s, analyst, "analyst-to-reviewer", "review", "Reviewer");
@@ -520,7 +520,7 @@ fn a_join_takes_the_earliest_expiry() {
 
 #[test]
 fn each_join_rule_refuses_on_its_own() {
-    let mut s = State::new(review());
+    let mut s = state(review());
     let (direct, reviewed) = two_routes(&mut s);
     let (other_direct, _) = two_routes(&mut s);
     // Two contexts at Reviewer in the first request, where no join is declared.
@@ -590,7 +590,7 @@ fn each_join_rule_refuses_on_its_own() {
     );
 
     // In plain LedgerOS no join is declared anywhere.
-    let mut plain = State::new(ledger());
+    let mut plain = state(ledger());
     let a = originate(&mut plain);
     let w1 = send(&mut plain, a, "analyst-to-writer", "propose", "Writer");
     let w2 = send(&mut plain, a, "analyst-to-writer", "propose", "Writer");
@@ -618,7 +618,7 @@ fn a_join_must_cover_the_channels_the_contexts_arrived_on() {
     let mut side = n.channels[&"analyst-to-writer".into()].clone();
     side.allow = BTreeSet::from(["propose".to_string()]);
     n.channels.insert("side-door".into(), side);
-    let mut s = State::new(n.validate().unwrap());
+    let mut s = state(n.validate().unwrap());
     let analyst = originate(&mut s);
     let direct = send(&mut s, analyst, "analyst-to-writer", "propose", "Writer");
     let side = send(&mut s, analyst, "side-door", "propose", "Writer");
@@ -633,7 +633,7 @@ fn a_join_must_cover_the_channels_the_contexts_arrived_on() {
 
 #[test]
 fn asking_for_the_whole_carry_set_is_an_expansion_when_the_sender_holds_less() {
-    let mut s = State::new(ledger());
+    let mut s = state(ledger());
     let analyst = originate(&mut s);
     // The channel may carry append on any account; this lineage holds two.
     let carry = s
@@ -658,7 +658,7 @@ fn asking_for_the_whole_carry_set_is_an_expansion_when_the_sender_holds_less() {
 
 #[test]
 fn accept_depends_only_on_the_netlist_the_predecessor_and_the_candidate() {
-    let mut s = State::new(ledger());
+    let mut s = state(ledger());
     let analyst = originate(&mut s);
     let predecessor = s.context(analyst).unwrap().clone();
     let netlist = s.netlist().clone();
@@ -701,7 +701,7 @@ fn accept_depends_only_on_the_netlist_the_predecessor_and_the_candidate() {
 
 #[test]
 fn step_returns_a_new_state_and_leaves_the_old_one_alone() {
-    let s0 = State::new(ledger());
+    let s0 = state(ledger());
     let s1 = step(
         &s0,
         Event::Originate {

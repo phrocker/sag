@@ -15,3 +15,7 @@ workspace = true
 [dependencies]
 sag-authority.workspace = true
 sag-ir.workspace = true
+
+[dev-dependencies]
+# Real signatures in the tests. The crate itself holds no cryptography.
+sag-evidence.workspace = true

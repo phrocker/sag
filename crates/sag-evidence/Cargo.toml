@@ -1,0 +1,20 @@
+[package]
+name = "sag-evidence"
+description = "Signature verification for SAG statements"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sag-authority.workspace = true
+sag-ir.workspace = true
+# Ed25519. No default features: no std, no precomputed tables. `zeroize`
+# wipes a signing key when it is dropped.
+ed25519-dalek = { version = "2", default-features = false, features = ["zeroize"] }

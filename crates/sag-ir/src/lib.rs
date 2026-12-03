@@ -25,16 +25,25 @@
 //! compute reachability or analyse information flow; that is `sag-analysis`.
 //! A valid netlist can still describe an unsafe system.
 //!
-//! `no_std + alloc`. This crate does not serialize or hash a netlist yet.
+//! # Encoding and digest
+//!
+//! [`encode`] defines the canonical byte encoding of a netlist and of the
+//! authority values in it. [`Netlist::digest`] and [`ValidNetlist::digest`]
+//! are SHA-256 of that encoding. There is no decoder.
+//!
+//! `no_std + alloc`.
 
 #![no_std]
 
 extern crate alloc;
 
+mod digest;
+pub mod encode;
 pub mod examples;
 mod netlist;
 mod validate;
 
+pub use digest::{sha256, Digest};
 pub use netlist::{
     Channel, ChannelId, Declassifier, DeclassifierId, DeclassifierKind, FlowTarget, Gate,
     GatePredicate, Identity, Instance, Invariant, Join, Labels, Netlist, Operation, Origin,

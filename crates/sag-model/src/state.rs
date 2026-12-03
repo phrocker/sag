@@ -6,7 +6,10 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use sag_authority::{Action, Authority, GateId};
-use sag_ir::{ChannelId, Gate, GatePredicate, Instance, OriginId, PrincipalId, ValidNetlist};
+use sag_ir::encode::Encoder;
+use sag_ir::{
+    ChannelId, Digest, Gate, GatePredicate, Instance, OriginId, PrincipalId, ValidNetlist,
+};
 
 use crate::accept::{accept, Candidate, Reject};
 
@@ -180,8 +183,75 @@ pub struct Approval {
     pub expiry: u64,
     /// Whether the approver saw the action through the trusted renderer.
     pub rendered_trusted: bool,
+    /// The number the approver chose to tell this statement from any other
+    /// it has signed.
+    pub nonce: u64,
+    /// The approver's signature over the statement.
+    pub signature: [u8; 64],
     /// Whether it is still available.
     pub used: ApprovalUse,
+}
+
+/// The bytes every approval statement starts with.
+pub const APPROVAL_DOMAIN: &[u8] = b"SAG-APPROVAL\0";
+
+/// The statement an approver signs: under this system, at this gate, I, by
+/// this name, approve exactly this action on this root request, until this
+/// clock value, having seen it through the trusted renderer or not.
+///
+/// The netlist digest ties the signature to one system: it is no use under
+/// a netlist that differs in any way. The nonce lets an approver approve
+/// the same thing twice on purpose, as two statements.
+#[allow(clippy::too_many_arguments)]
+pub fn approval_statement(
+    netlist: &Digest,
+    gate: &GateId,
+    approver: &PrincipalId,
+    lineage: LineageId,
+    action: &Action,
+    expires: u64,
+    rendered_trusted: bool,
+    nonce: u64,
+) -> Vec<u8> {
+    let mut e = Encoder::new();
+    e.domain(APPROVAL_DOMAIN);
+    e.bytes(&netlist.0);
+    e.value(gate);
+    e.value(approver);
+    e.u64(lineage.0);
+    e.value(action);
+    e.u64(expires);
+    e.bool(rendered_trusted);
+    e.u64(nonce);
+    e.finish()
+}
+
+/// Checks a signature: public key, message, signature. Returns whether the
+/// signature is valid. `sag_evidence::verify` is the one to use; this
+/// crate holds no cryptography itself.
+pub type Verify = fn(&[u8; 32], &[u8], &[u8; 64]) -> bool;
+
+/// A verifier that accepts nothing.
+fn verify_nothing(_: &[u8; 32], _: &[u8], _: &[u8; 64]) -> bool {
+    false
+}
+
+/// Holds the verifier so that two states compare by what happened in them.
+#[derive(Clone, Copy)]
+struct Verifier(Verify);
+
+impl PartialEq for Verifier {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Verifier {}
+
+impl core::fmt::Debug for Verifier {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Verifier")
+    }
 }
 
 /// Something a participant attempts. Any event may be attempted in any
@@ -223,8 +293,9 @@ pub enum Event {
         /// The contexts to join.
         parents: Vec<ContextId>,
     },
-    /// Record an approval. The model takes `approver` as authenticated:
-    /// a runtime must establish who is approving before this event.
+    /// Present a signed approval. Anyone may present one. It is accepted
+    /// only if `signature` is the named approver's signature, under the key
+    /// the netlist declares for it, over exactly this statement.
     Approve {
         /// The gate.
         gate: GateId,
@@ -234,11 +305,16 @@ pub enum Event {
         lineage: LineageId,
         /// The exact action approved.
         action: Action,
-        /// Ticks until the approval expires. One tick is one second.
-        lifetime: u64,
+        /// The clock value after which the approval is no use. One tick
+        /// is one second.
+        expires: u64,
         /// Whether the approver saw the action through the trusted
         /// renderer.
         rendered_trusted: bool,
+        /// The approver's number for this statement.
+        nonce: u64,
+        /// The signature over [`approval_statement`].
+        signature: [u8; 64],
     },
     /// Ask to perform an action. If admitted, the effect is reserved and
     /// takes hold of the approvals named; nothing is sent yet.
@@ -350,6 +426,10 @@ pub enum Violation {
     /// Only the context that reserved an effect may release it while that
     /// context is valid.
     NotTheHolder,
+    /// The signature is not the named approver's over this statement.
+    BadSignature,
+    /// This signed statement has been presented before.
+    ApprovalReplayed,
     /// A counter or the clock would overflow.
     Overflow,
 }
@@ -365,6 +445,9 @@ pub struct State {
     revoked: BTreeMap<LineageId, u64>,
     dispatches: u64,
     approvals: BTreeMap<ApprovalId, Approval>,
+    presented: BTreeSet<Digest>,
+    digest: Digest,
+    verify: Verifier,
     next_approval: u64,
     next_context: u64,
     next_lineage: u64,
@@ -374,9 +457,20 @@ pub struct State {
 }
 
 impl State {
-    /// The initial state for a system: no contexts, no effects.
+    /// The initial state for a system, with a verifier that accepts no
+    /// signature: no approval can be given. Use [`State::with_verifier`]
+    /// for a system whose gates take approvals.
     pub fn new(netlist: ValidNetlist) -> Self {
+        State::with_verifier(netlist, verify_nothing)
+    }
+
+    /// The initial state for a system: no contexts, no effects. Approvals
+    /// are checked with `verify`.
+    pub fn with_verifier(netlist: ValidNetlist, verify: Verify) -> Self {
         State {
+            digest: netlist.digest(),
+            presented: BTreeSet::new(),
+            verify: Verifier(verify),
             netlist,
             contexts: BTreeMap::new(),
             terminated: BTreeMap::new(),
@@ -434,6 +528,18 @@ impl State {
     /// effects that had been dispatched when it was.
     pub fn revoked(&self) -> &BTreeMap<LineageId, u64> {
         &self.revoked
+    }
+
+    /// The digest of the netlist, computed once when the state was made.
+    /// It is what an approval statement must name.
+    pub fn digest(&self) -> Digest {
+        self.digest
+    }
+
+    /// Whether `signature` is valid for `message` under `key`, by this
+    /// state's verifier.
+    pub fn verifies(&self, key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool {
+        (self.verify.0)(key, message, signature)
     }
 
     /// The current revocation epoch.
@@ -776,8 +882,10 @@ impl State {
                 approver,
                 lineage,
                 action,
-                lifetime,
+                expires,
                 rendered_trusted,
+                nonce,
+                signature,
             } => {
                 let declared = self
                     .netlist
@@ -798,24 +906,52 @@ impl State {
                 {
                     return Err(Violation::UntrustedRender);
                 }
+                if expires < self.clock {
+                    return Err(Violation::ApprovalExpired);
+                }
                 if declared
                     .approval_lifetime_secs
-                    .is_some_and(|most| lifetime > most)
+                    .is_some_and(|most| expires - self.clock > most)
                 {
                     return Err(Violation::ApprovalTooLong);
                 }
                 if lineage.0 >= self.next_lineage {
                     return Err(Violation::UnknownLineage);
                 }
-                let expiry = self
-                    .clock
-                    .checked_add(lifetime)
-                    .ok_or(Violation::Overflow)?;
+                // The approver is whoever holds the key the netlist declares
+                // for that name. Nothing else about the caller counts.
+                let key = self
+                    .netlist
+                    .netlist()
+                    .principals
+                    .get(&approver)
+                    .and_then(|p| p.key)
+                    .ok_or(Violation::BadSignature)?;
+                let statement = approval_statement(
+                    &self.digest,
+                    &gate,
+                    &approver,
+                    lineage,
+                    &action,
+                    expires,
+                    rendered_trusted,
+                    nonce,
+                );
+                if !(self.verify.0)(&key, &statement, &signature) {
+                    return Err(Violation::BadSignature);
+                }
+                // One signed statement is one approval, however many times
+                // it is presented.
+                let fingerprint = Digest::of(&statement);
+                if self.presented.contains(&fingerprint) {
+                    return Err(Violation::ApprovalReplayed);
+                }
                 let id = ApprovalId(self.next_approval);
                 self.next_approval = self
                     .next_approval
                     .checked_add(1)
                     .ok_or(Violation::Overflow)?;
+                self.presented.insert(fingerprint);
                 self.approvals.insert(
                     id,
                     Approval {
@@ -825,8 +961,10 @@ impl State {
                         root: lineage,
                         action,
                         issued: self.clock,
-                        expiry,
+                        expiry: expires,
                         rendered_trusted,
+                        nonce,
+                        signature,
                         used: ApprovalUse::Fresh,
                     },
                 );

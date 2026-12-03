@@ -7,6 +7,8 @@ reserve 1 Ledger.append(account=acct-7,entry=e)
 release 0 1
 approve CommitGate Writer 0 Ledger.append(account=acct-7,entry=e)
 approve CommitGate Approver 0 Ledger.append(account=acct-7,entry=e) untrusted
+approve CommitGate Approver 0 Ledger.append(account=acct-7,entry=e) signer=Writer
+approve CommitGate Approver 0 Ledger.append(account=acct-7,entry=e) sig=00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 approve CommitGate Approver 0 Ledger.append(account=acct-7,entry=e) 30
 reserve 1 Ledger.append(account=acct-7,entry=tampered) approvals=CommitGate:0
 reserve 1 Ledger.append(account=acct-7,entry=e) approvals=CommitGate:0

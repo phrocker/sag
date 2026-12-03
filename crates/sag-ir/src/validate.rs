@@ -1,6 +1,6 @@
 //! Well-formedness checks and the checked netlist type.
 
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -120,6 +120,16 @@ pub enum NetlistError {
     },
     /// A gate uses an approval but names no approver.
     ApprovalGateWithoutApprover(GateId),
+    /// An approver has no key, so nothing it approves could be checked.
+    ApproverWithoutKey {
+        /// The gate.
+        gate: GateId,
+        /// The approver.
+        principal: PrincipalId,
+    },
+    /// Two principals declare the same key, so a signature would not say
+    /// which of them made it.
+    SharedKey(PrincipalId, PrincipalId),
     /// A gate uses an approval but states no positive maximum lifetime.
     ApprovalGateWithoutLifetime(GateId),
     /// A gate names approvers but never uses an approval.
@@ -218,6 +228,7 @@ impl Checker<'_> {
         }
         self.labels();
         self.resources();
+        self.keys();
         self.gates();
         self.origins();
         self.channels();
@@ -357,6 +368,17 @@ impl Checker<'_> {
         }
     }
 
+    fn keys(&mut self) {
+        let mut seen: BTreeMap<[u8; 32], &PrincipalId> = BTreeMap::new();
+        for (pid, principal) in &self.n.principals {
+            let Some(key) = principal.key else { continue };
+            if let Some(first) = seen.insert(key, pid) {
+                self.errors
+                    .insert(NetlistError::SharedKey(first.clone(), pid.clone()));
+            }
+        }
+    }
+
     fn gates(&mut self) {
         for (gid, gate) in &self.n.gates {
             let site = format!("gate {}", gid.0);
@@ -380,6 +402,19 @@ impl Checker<'_> {
                             gate: gid.clone(),
                             principal: approver.clone(),
                         });
+                }
+            }
+            for approver in &gate.approvers {
+                if self
+                    .n
+                    .principals
+                    .get(approver)
+                    .is_some_and(|p| p.key.is_none())
+                {
+                    self.errors.insert(NetlistError::ApproverWithoutKey {
+                        gate: gid.clone(),
+                        principal: approver.clone(),
+                    });
                 }
             }
             if gate.uses_approval() {

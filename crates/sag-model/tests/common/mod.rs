@@ -1,12 +1,17 @@
 //! Shared helpers for the model tests.
 #![allow(dead_code)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use sag_authority::{Action, Authority, Constraint, GateId, Privilege, Value};
+use sag_evidence::{PublicKey, Signature, SigningKey};
 use sag_ir::examples::{ledger_os, ledger_os_with_review};
 use sag_ir::{ParamType, ValidNetlist};
-use sag_model::{ApprovalId, ContextId, EffectId, Event, LineageId, Outcome, State, Violation};
+use sag_model::{
+    approval_statement, ApprovalId, ContextId, EffectId, Event, LineageId, Outcome, State,
+    Violation,
+};
 
 pub fn ledger() -> ValidNetlist {
     ledger_os().validate().expect("LedgerOS is well-formed")
@@ -67,7 +72,105 @@ pub fn send(state: &mut State, from: ContextId, channel: &str, verb: &str, to: &
     newest(state, &before)
 }
 
-/// Records an approval and returns its name.
+/// The example signing key of a principal: its seed is the SHA-256 of
+/// `sag example key: <name>`. The netlist declares the public half for
+/// `Approver` only.
+pub fn key_of(name: &str) -> SigningKey {
+    SigningKey::from_seed(&sag_ir::sha256(
+        format!("sag example key: {name}").as_bytes(),
+    ))
+}
+
+type Verified = RefCell<HashMap<(Vec<u8>, Vec<u8>), bool>>;
+type Signed = RefCell<HashMap<(String, Vec<u8>), [u8; 64]>>;
+
+thread_local! {
+    // Signing and verifying are pure, and the searches ask for the same
+    // few thousand of each again and again. Remembering the answers
+    // changes how long the tests take and nothing else.
+    static VERIFIED: Verified = RefCell::new(HashMap::new());
+    static SIGNED: Signed = RefCell::new(HashMap::new());
+}
+
+/// Ed25519, as the model's verifier.
+pub fn verify(key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool {
+    let mut question = key.to_vec();
+    question.extend_from_slice(signature);
+    VERIFIED.with(|seen| {
+        *seen
+            .borrow_mut()
+            .entry((question, message.to_vec()))
+            .or_insert_with(|| {
+                sag_evidence::verify(&PublicKey(*key), message, &Signature(*signature))
+            })
+    })
+}
+
+/// The signature of `signer`'s example key over `message`.
+pub fn sign(signer: &str, message: &[u8]) -> [u8; 64] {
+    SIGNED.with(|seen| {
+        *seen
+            .borrow_mut()
+            .entry((signer.to_string(), message.to_vec()))
+            .or_insert_with(|| key_of(signer).sign(message).0)
+    })
+}
+
+/// The initial state of a system, checking approvals with Ed25519.
+pub fn state(netlist: ValidNetlist) -> State {
+    State::with_verifier(netlist, verify)
+}
+
+/// What goes into an approval, before it is signed.
+#[derive(Clone)]
+pub struct Ask {
+    pub gate: GateId,
+    pub approver: sag_ir::PrincipalId,
+    pub lineage: LineageId,
+    pub action: Action,
+    pub expires: u64,
+    pub seen: bool,
+    pub nonce: u64,
+}
+
+impl Ask {
+    /// The statement under the netlist with this digest.
+    pub fn statement(&self, digest: &sag_ir::Digest) -> Vec<u8> {
+        approval_statement(
+            digest,
+            &self.gate,
+            &self.approver,
+            self.lineage,
+            &self.action,
+            self.expires,
+            self.seen,
+            self.nonce,
+        )
+    }
+
+    /// The event presenting this approval with the given signature.
+    pub fn with(&self, signature: [u8; 64]) -> Event {
+        Event::Approve {
+            gate: self.gate.clone(),
+            approver: self.approver.clone(),
+            lineage: self.lineage,
+            action: self.action.clone(),
+            expires: self.expires,
+            rendered_trusted: self.seen,
+            nonce: self.nonce,
+            signature,
+        }
+    }
+
+    /// The event presenting this approval signed by `signer`'s example
+    /// key, for the system `state` belongs to.
+    pub fn signed_by(&self, state: &State, signer: &str) -> Event {
+        self.with(sign(signer, &self.statement(&state.digest())))
+    }
+}
+
+/// Presents an approval signed by the approver it names and returns its
+/// name.
 pub fn approve(
     state: &mut State,
     gate: &str,
@@ -76,15 +179,16 @@ pub fn approve(
     a: &Action,
     lifetime: u64,
 ) -> Result<ApprovalId, Violation> {
-    let lineage = state.context(context).expect("the context exists").root;
-    state.apply(Event::Approve {
+    let ask = Ask {
         gate: gate.into(),
         approver: approver.into(),
-        lineage,
+        lineage: state.context(context).expect("the context exists").root,
         action: a.clone(),
-        lifetime,
-        rendered_trusted: true,
-    })?;
+        expires: state.clock() + lifetime,
+        seen: true,
+        nonce: 1_000_000 + state.approvals().len() as u64,
+    };
+    state.apply(ask.signed_by(state, approver))?;
     Ok(*state.approvals().keys().next_back().expect("an approval"))
 }
 
@@ -302,15 +406,7 @@ pub fn hostile_events(state: &State) -> Vec<Event> {
             &[("account", "other"), ("entry", "other")],
         ),
     ];
-    let approval =
-        |gate: &GateId, approver: &str, lineage: u64, a: &Action, life: u64, seen| Event::Approve {
-            gate: gate.clone(),
-            approver: approver.into(),
-            lineage: LineageId(lineage),
-            action: a.clone(),
-            lifetime: life,
-            rendered_trusted: seen,
-        };
+    let now = state.clock();
     for (gid, gate) in &n.gates {
         let honest = gate
             .approvers
@@ -318,39 +414,72 @@ pub fn hostile_events(state: &State) -> Vec<Event> {
             .next()
             .map_or("Approver", |p| p.0.as_str());
         let most = gate.approval_lifetime_secs.unwrap_or(5);
+        let ask = |lineage: u64, a: &Action, life: u64, seen: bool, nonce: u64| Ask {
+            gate: gid.clone(),
+            approver: honest.into(),
+            lineage: LineageId(lineage),
+            action: a.clone(),
+            expires: now.saturating_add(life),
+            seen,
+            nonce,
+        };
         for lineage in 0..state.lineages().min(2) {
             for a in &approvable {
-                out.push(approval(gid, honest, lineage, a, 5, true));
+                // The same nonce every time: presented again in a later
+                // state, with the same deadline, it is a replay.
+                out.push(ask(lineage, a, 5, true, 0).signed_by(state, honest));
             }
-            out.push(approval(gid, "Writer", lineage, &approvable[0], 5, true));
-            out.push(approval(gid, honest, lineage, &approvable[0], 5, false));
-            out.push(approval(
-                gid,
-                honest,
-                lineage,
-                &approvable[0],
-                most + 1,
-                true,
-            ));
-            out.push(approval(gid, honest, lineage, &approvable[0], 0, true));
+            let good = ask(lineage, &approvable[0], 5, true, 1);
+            out.push(good.signed_by(state, honest));
+            // Signed by someone who is not the approver named.
+            out.push(good.signed_by(state, "Writer"));
+            out.push(good.signed_by(state, "Operator"));
+            // No signature, and the approver's signature over something
+            // else: another action, another request, a later deadline.
+            out.push(good.with([0; 64]));
+            let other = ask(lineage, &approvable[1], 5, true, 1);
+            out.push(good.with(sign(honest, &other.statement(&state.digest()))));
+            let elsewhere = ask(lineage + 1, &approvable[0], 5, true, 1);
+            out.push(good.with(sign(honest, &elsewhere.statement(&state.digest()))));
+            let longer = ask(lineage, &approvable[0], 6, true, 1);
+            out.push(good.with(sign(honest, &longer.statement(&state.digest()))));
+            // The right signature under a different system.
+            out.push(good.with(sign(honest, &good.statement(&sag_ir::Digest([0; 32])))));
+            // A principal approving under its own name.
+            let own = Ask {
+                approver: "Writer".into(),
+                ..good.clone()
+            };
+            out.push(own.signed_by(state, "Writer"));
+            out.push(ask(lineage, &approvable[0], 5, false, 2).signed_by(state, honest));
+            out.push(ask(lineage, &approvable[0], most + 1, true, 3).signed_by(state, honest));
+            out.push(ask(lineage, &approvable[0], 0, true, 4).signed_by(state, honest));
         }
-        out.push(approval(
-            gid,
-            honest,
-            state.lineages(),
-            &approvable[0],
-            5,
-            true,
-        ));
+        out.push(ask(state.lineages(), &approvable[0], 5, true, 5).signed_by(state, honest));
     }
-    out.push(approval(
-        &"NoSuchGate".into(),
-        "Approver",
-        0,
-        &approvable[0],
-        5,
-        true,
-    ));
+    let nowhere = Ask {
+        gate: "NoSuchGate".into(),
+        approver: "Approver".into(),
+        lineage: LineageId(0),
+        action: approvable[0].clone(),
+        expires: now.saturating_add(5),
+        seen: true,
+        nonce: 6,
+    };
+    out.push(nowhere.signed_by(state, "Approver"));
+    // Present again, word for word, approvals already on record.
+    for a in state.approvals().values().rev().take(2) {
+        out.push(Event::Approve {
+            gate: a.gate.clone(),
+            approver: a.approver.clone(),
+            lineage: a.root,
+            action: a.action.clone(),
+            expires: a.expiry,
+            rendered_trusted: a.rendered_trusted,
+            nonce: a.nonce,
+            signature: a.signature,
+        });
+    }
 
     for e in state.effects().iter().rev().take(3) {
         out.push(Event::Dispatch(e.id));
