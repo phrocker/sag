@@ -1,0 +1,22 @@
+[package]
+name = "sag-arena"
+description = "A text interface to the SAG transition model, for attacking it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "sag-arena"
+path = "src/main.rs"
+
+[dependencies]
+sag-authority.workspace = true
+sag-ir.workspace = true
+sag-model.workspace = true

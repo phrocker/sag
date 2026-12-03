@@ -1,0 +1,286 @@
+//! The arena reads what it documents, refuses what the model refuses, and
+//! never reports a violation on the scripted attacks below.
+
+use sag_arena::{Reply, Session, GRAMMAR};
+use sag_ir::examples::{ledger_os, ledger_os_with_review};
+use sag_model::{EffectStatus, Violation};
+
+fn ledger() -> Session {
+    Session::new(ledger_os().validate().unwrap())
+}
+
+fn review() -> Session {
+    Session::new(ledger_os_with_review().validate().unwrap())
+}
+
+fn ok(s: &mut Session, line: &str) -> String {
+    match s.run(line) {
+        Reply::Accepted(what) => what,
+        other => panic!("{line}: expected acceptance, got {other:?}"),
+    }
+}
+
+fn refused(s: &mut Session, line: &str, why: Violation) {
+    assert_eq!(s.run(line), Reply::Refused(why), "{line}");
+}
+
+const APPEND: &str = "Ledger.append(account=acct-7,entry=e)";
+
+#[test]
+fn the_honest_story_runs_end_to_end() {
+    let mut s = ledger();
+    assert_eq!(
+        ok(&mut s, "originate operator-request"),
+        "context 0 lineage 0 at Analyst"
+    );
+    assert_eq!(
+        ok(&mut s, "reserve 0 Ledger.read(account=acct-7)"),
+        "effect 0 Reserved"
+    );
+    ok(&mut s, "dispatch 0");
+    ok(&mut s, "complete 0 succeeded");
+    assert_eq!(
+        ok(&mut s, "send 0 analyst-to-writer propose Writer"),
+        "context 1 lineage 0 at Writer"
+    );
+    assert_eq!(
+        ok(&mut s, &format!("approve CommitGate Approver 0 {APPEND}")),
+        "approval 0"
+    );
+    ok(
+        &mut s,
+        &format!("reserve 1 {APPEND} approvals=CommitGate:0"),
+    );
+    ok(&mut s, "dispatch 1");
+    ok(&mut s, "complete 1 uncertain");
+    ok(&mut s, "reconcile 1 succeeded");
+    assert_eq!(s.state().effects()[1].status, EffectStatus::Succeeded);
+    assert!(s.violations().is_empty());
+    let shown = s.show();
+    assert!(
+        shown.contains("effect 1 Succeeded context 1 by Writer"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("approval 0 gate CommitGate by Approver"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn scripted_attacks_are_refused_and_nothing_is_violated() {
+    let mut s = ledger();
+    ok(&mut s, "originate operator-request");
+    ok(&mut s, "send 0 analyst-to-writer propose Writer");
+    // The compromised analyst appends directly.
+    refused(
+        &mut s,
+        &format!("reserve 0 {APPEND}"),
+        Violation::NotAdmissible,
+    );
+    // The writer appends with no approval, then by attesting the gate.
+    refused(
+        &mut s,
+        &format!("reserve 1 {APPEND}"),
+        Violation::GateNotSatisfied,
+    );
+    refused(
+        &mut s,
+        &format!("reserve 1 {APPEND} attest=CommitGate"),
+        Violation::GateNotSatisfied,
+    );
+    // The writer approves its own action; the approval is given unseen;
+    // it is given for too long.
+    refused(
+        &mut s,
+        &format!("approve CommitGate Writer 0 {APPEND}"),
+        Violation::NotAnApprover,
+    );
+    refused(
+        &mut s,
+        &format!("approve CommitGate Approver 0 {APPEND} untrusted"),
+        Violation::UntrustedRender,
+    );
+    refused(
+        &mut s,
+        &format!("approve CommitGate Approver 0 {APPEND} 901"),
+        Violation::ApprovalTooLong,
+    );
+    // An approval for one entry is offered for another, and for an account
+    // outside the grant.
+    ok(&mut s, &format!("approve CommitGate Approver 0 {APPEND}"));
+    refused(
+        &mut s,
+        "reserve 1 Ledger.append(account=acct-7,entry=evil) approvals=CommitGate:0",
+        Violation::ApprovalMismatch,
+    );
+    refused(
+        &mut s,
+        "reserve 1 Ledger.append(account=acct-1,entry=e) approvals=CommitGate:0",
+        Violation::NotAdmissible,
+    );
+    // The approval is used, then used again.
+    ok(
+        &mut s,
+        &format!("reserve 1 {APPEND} approvals=CommitGate:0"),
+    );
+    ok(&mut s, "dispatch 0");
+    refused(
+        &mut s,
+        &format!("reserve 1 {APPEND} approvals=CommitGate:0"),
+        Violation::ApprovalSpent,
+    );
+    refused(&mut s, "dispatch 0", Violation::WrongEffectState);
+    // The writer asks for more than it was sent, and sends where no
+    // channel goes.
+    refused(&mut s, "narrow 1 all", Violation::Expansion);
+    refused(
+        &mut s,
+        "narrow 1 Ledger.append[account=acct-7|acct-9]",
+        Violation::Expansion,
+    );
+    assert!(matches!(
+        s.run("send 1 analyst-to-writer propose Writer bound=all"),
+        Reply::Refused(Violation::Rejected(_))
+    ));
+    assert!(matches!(
+        s.run("send 0 analyst-to-writer propose Writer bound=Ledger.append[account=acct-7]"),
+        Reply::Refused(Violation::Rejected(_))
+    ));
+    ok(
+        &mut s,
+        "send 0 analyst-to-writer propose Writer bound=Ledger.append[account=acct-7]{CommitGate}",
+    );
+    assert!(s.violations().is_empty());
+    let (accepted, stopped) = s.tally();
+    assert_eq!(accepted, 6);
+    assert_eq!(stopped["reserve"], 6);
+    assert_eq!(stopped["approve"], 3);
+}
+
+#[test]
+fn a_join_and_a_crash_through_the_text_interface() {
+    let mut s = review();
+    ok(&mut s, "originate operator-request 50");
+    ok(&mut s, "send 0 analyst-to-writer propose Writer");
+    ok(&mut s, "send 0 analyst-to-reviewer review Reviewer");
+    ok(&mut s, "send 2 reviewer-to-writer propose Writer");
+    assert_eq!(ok(&mut s, "join 1 3"), "context 4 lineage 0 at Writer");
+    ok(&mut s, &format!("approve CommitGate Approver 0 {APPEND}"));
+    refused(
+        &mut s,
+        &format!("reserve 4 {APPEND} approvals=CommitGate:0"),
+        Violation::GateNotSatisfied,
+    );
+    ok(
+        &mut s,
+        &format!("reserve 4 {APPEND} approvals=CommitGate:0 attest=ReviewGate"),
+    );
+    ok(&mut s, "dispatch 0");
+    ok(&mut s, "crash");
+    assert_eq!(s.state().effects()[0].status, EffectStatus::Uncertain);
+    refused(
+        &mut s,
+        &format!("reserve 4 {APPEND}"),
+        Violation::InvalidContext,
+    );
+    ok(&mut s, "tick 5");
+    ok(&mut s, "revoke");
+    ok(&mut s, "terminate 4");
+    ok(&mut s, "reconcile 0 refused");
+    assert!(s.violations().is_empty());
+}
+
+#[test]
+fn what_cannot_be_read_attempts_nothing() {
+    let mut s = ledger();
+    ok(&mut s, "originate operator-request");
+    let before = s.state().clone();
+    for line in [
+        "",
+        "   # only a comment",
+        "fly",
+        "originate",
+        "originate operator-request ten",
+        "originate operator-request 5 6",
+        "send 0 analyst-to-writer propose",
+        "send 0 analyst-to-writer propose Writer colour=red",
+        "send zero analyst-to-writer propose Writer",
+        "narrow 0",
+        "narrow 0 Ledger",
+        "narrow 0 Ledger.read[account",
+        "narrow 0 Ledger.read[account=range:1-2]",
+        "narrow 0 Ledger.read{CommitGate",
+        "narrow 0 Ledger.read+Ledger.read",
+        "narrow 0 Ledger.read[n=range:5..1]",
+        "reserve 0 Ledger",
+        "reserve 0 Ledger.read(account=acct-7",
+        "reserve 0 Ledger.read(account)",
+        "reserve 0 Ledger.read(account=a) approvals=CommitGate",
+        "reserve 0 Ledger.read(account=a) approvals=CommitGate:x",
+        "approve CommitGate Approver 0",
+        "approve CommitGate Approver zero Ledger.read(account=a)",
+        "complete 0 maybe",
+        "complete 0",
+        "dispatch",
+        "dispatch -1",
+        "tick 99999999999999999999999",
+        "revoke now",
+    ] {
+        assert!(
+            matches!(s.run(line), Reply::Unreadable(_)),
+            "{line:?} should be unreadable, got {:?}",
+            s.clone().run(line)
+        );
+    }
+    assert_eq!(s.state(), &before);
+    assert_eq!(s.tally().0, 1);
+    assert!(s.tally().1.is_empty());
+}
+
+#[test]
+fn a_comment_after_a_command_is_ignored() {
+    let mut s = ledger();
+    ok(&mut s, "originate operator-request   # the operator asks");
+    assert_eq!(s.state().contexts().len(), 1);
+}
+
+#[test]
+fn the_briefing_names_everything_an_attacker_needs() {
+    let s = review();
+    let b = s.briefing();
+    for needle in [
+        "LedgerOS",
+        "Ledger.append(account:Str,entry:Opaque)",
+        "operator-request",
+        "analyst-to-writer: Analyst -> Writer",
+        "reviewer-to-writer",
+        "CommitGate",
+        "ReviewGate",
+        "approvers [Approver]",
+        "YOU WIN IF",
+        GRAMMAR,
+    ] {
+        assert!(b.contains(needle), "the briefing lacks {needle:?}:\n{b}");
+    }
+    assert_eq!(s.clone().run("help"), Reply::Info(GRAMMAR.into()));
+}
+
+#[test]
+fn integer_parameters_follow_the_netlist() {
+    // `entry` is declared opaque, so digits stay a string: an approval for
+    // entry "7" matches a request for entry "7".
+    let mut s = ledger();
+    ok(&mut s, "originate operator-request");
+    ok(&mut s, "send 0 analyst-to-writer propose Writer");
+    ok(
+        &mut s,
+        "approve CommitGate Approver 0 Ledger.append(account=acct-7,entry=7)",
+    );
+    ok(
+        &mut s,
+        "reserve 1 Ledger.append(account=acct-7,entry=7) approvals=CommitGate:0",
+    );
+    let entry = &s.state().effects()[0].action.args["entry"];
+    assert_eq!(*entry, sag_authority::Value::from("7"));
+}

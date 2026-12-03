@@ -18,19 +18,6 @@ fn append7() -> sag_authority::Action {
     action("Ledger", "append", &[("account", "acct-7"), ("entry", "e")])
 }
 
-fn invoke(
-    state: &mut State,
-    context: ContextId,
-    a: sag_authority::Action,
-    satisfied: &[&str],
-) -> Result<(), Violation> {
-    state.apply(Event::Invoke {
-        context,
-        action: a,
-        satisfied: gates(satisfied),
-    })
-}
-
 // ---- the story ----
 
 #[test]

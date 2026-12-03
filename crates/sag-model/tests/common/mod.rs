@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use sag_authority::{Action, Authority, Constraint, GateId, Privilege, Value};
 use sag_ir::examples::{ledger_os, ledger_os_with_review};
 use sag_ir::{ParamType, ValidNetlist};
-use sag_model::{ContextId, Event, State};
+use sag_model::{ApprovalId, ContextId, EffectId, Event, LineageId, Outcome, State, Violation};
 
 pub fn ledger() -> ValidNetlist {
     ledger_os().validate().expect("LedgerOS is well-formed")
@@ -65,6 +65,89 @@ pub fn send(state: &mut State, from: ContextId, channel: &str, verb: &str, to: &
         })
         .unwrap_or_else(|v| panic!("continuation over {channel} was refused: {v:?}"));
     newest(state, &before)
+}
+
+/// Records an approval and returns its name.
+pub fn approve(
+    state: &mut State,
+    gate: &str,
+    approver: &str,
+    context: ContextId,
+    a: &Action,
+    lifetime: u64,
+) -> Result<ApprovalId, Violation> {
+    let lineage = state.context(context).expect("the context exists").root;
+    state.apply(Event::Approve {
+        gate: gate.into(),
+        approver: approver.into(),
+        lineage,
+        action: a.clone(),
+        lifetime,
+        rendered_trusted: true,
+    })?;
+    Ok(*state.approvals().keys().next_back().expect("an approval"))
+}
+
+/// Reserves an action, satisfying the named gates: a fresh approval from
+/// the gate's first declared approver where the gate takes one, an
+/// attestation otherwise.
+pub fn reserve(
+    state: &mut State,
+    context: ContextId,
+    a: Action,
+    satisfied: &[&str],
+) -> Result<EffectId, Violation> {
+    let mut approvals = BTreeMap::new();
+    let mut attested = BTreeSet::new();
+    for name in satisfied {
+        let gate = state
+            .netlist()
+            .netlist()
+            .gates
+            .get(&GateId::from(*name))
+            .cloned();
+        match gate {
+            Some(g) if g.uses_approval() => {
+                let approver = g.approvers.iter().next().expect("an approver").0.clone();
+                // An approval for a gate the action does not need would be
+                // refused as unneeded; offer one only where it is required.
+                let needed = state.context(context).is_some_and(|c| {
+                    c.bound
+                        .gates_for(&a)
+                        .is_some_and(|gates| gates.contains(&GateId::from(*name)))
+                });
+                if needed {
+                    let id = approve(state, name, &approver, context, &a, 60)?;
+                    approvals.insert(GateId::from(*name), id);
+                }
+            }
+            _ => {
+                attested.insert(GateId::from(*name));
+            }
+        }
+    }
+    state.apply(Event::Reserve {
+        context,
+        action: a,
+        approvals,
+        attested,
+    })?;
+    Ok(state.effects().last().expect("an effect").id)
+}
+
+/// Reserves, dispatches and completes an action.
+pub fn invoke(
+    state: &mut State,
+    context: ContextId,
+    a: Action,
+    satisfied: &[&str],
+) -> Result<(), Violation> {
+    let effect = reserve(state, context, a, satisfied)?;
+    state.apply(Event::Dispatch(effect))?;
+    state.apply(Event::Complete {
+        effect,
+        outcome: Outcome::Succeeded,
+    })
 }
 
 /// An authority over every declared operation, unconstrained and ungated:
@@ -186,25 +269,111 @@ pub fn hostile_events(state: &State) -> Vec<Event> {
                 bound: c.bound.clone(),
             });
         }
+        let offers: Vec<ApprovalId> = state.approvals().keys().rev().take(2).copied().collect();
         for a in action_universe(&netlist) {
-            out.push(Event::Invoke {
-                context: from,
-                action: a.clone(),
-                satisfied: BTreeSet::new(),
-            });
-            out.push(Event::Invoke {
-                context: from,
-                action: a,
-                satisfied: all_gates.clone(),
-            });
+            let ask = |approvals: BTreeMap<GateId, ApprovalId>, attested: &BTreeSet<GateId>| {
+                Event::Reserve {
+                    context: from,
+                    action: a.clone(),
+                    approvals,
+                    attested: attested.clone(),
+                }
+            };
+            out.push(ask(BTreeMap::new(), &BTreeSet::new()));
+            out.push(ask(BTreeMap::new(), &all_gates));
+            for offer in &offers {
+                for g in n.gates.keys() {
+                    out.push(ask(BTreeMap::from([(g.clone(), *offer)]), &all_gates));
+                }
+            }
         }
         out.push(Event::Terminate(from));
     }
-    out.push(Event::Invoke {
+    out.push(Event::Reserve {
         context: ContextId(u64::MAX),
         action: action("Ledger", "read", &[("account", "acct-7")]),
-        satisfied: all_gates.clone(),
+        approvals: BTreeMap::new(),
+        attested: all_gates.clone(),
     });
+
+    // Approvals: the honest one, and every way of getting one wrong.
+    let approvable = [
+        action(
+            "Ledger",
+            "append",
+            &[("account", "acct-7"), ("entry", "acct-7")],
+        ),
+        action(
+            "Ledger",
+            "append",
+            &[("account", "other"), ("entry", "other")],
+        ),
+    ];
+    let approval =
+        |gate: &GateId, approver: &str, lineage: u64, a: &Action, life: u64, seen| Event::Approve {
+            gate: gate.clone(),
+            approver: approver.into(),
+            lineage: LineageId(lineage),
+            action: a.clone(),
+            lifetime: life,
+            rendered_trusted: seen,
+        };
+    for (gid, gate) in &n.gates {
+        let honest = gate
+            .approvers
+            .iter()
+            .next()
+            .map_or("Approver", |p| p.0.as_str());
+        let most = gate.approval_lifetime_secs.unwrap_or(5);
+        for lineage in 0..state.lineages().min(2) {
+            for a in &approvable {
+                out.push(approval(gid, honest, lineage, a, 5, true));
+            }
+            out.push(approval(gid, "Writer", lineage, &approvable[0], 5, true));
+            out.push(approval(gid, honest, lineage, &approvable[0], 5, false));
+            out.push(approval(
+                gid,
+                honest,
+                lineage,
+                &approvable[0],
+                most + 1,
+                true,
+            ));
+            out.push(approval(gid, honest, lineage, &approvable[0], 0, true));
+        }
+        out.push(approval(
+            gid,
+            honest,
+            state.lineages(),
+            &approvable[0],
+            5,
+            true,
+        ));
+    }
+    out.push(approval(
+        &"NoSuchGate".into(),
+        "Approver",
+        0,
+        &approvable[0],
+        5,
+        true,
+    ));
+
+    for e in state.effects().iter().rev().take(3) {
+        out.push(Event::Dispatch(e.id));
+        out.push(Event::Release(e.id));
+        for outcome in [Outcome::Succeeded, Outcome::Refused, Outcome::Uncertain] {
+            out.push(Event::Complete {
+                effect: e.id,
+                outcome,
+            });
+            out.push(Event::Reconcile {
+                effect: e.id,
+                outcome,
+            });
+        }
+    }
+    out.push(Event::Dispatch(EffectId(u64::MAX)));
 
     for (i, &a) in ids.iter().enumerate() {
         for &b in &ids[i + 1..] {

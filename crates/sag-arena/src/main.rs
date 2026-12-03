@@ -1,0 +1,85 @@
+//! `sag-arena`: reads one command per line and prints one reply per line.
+//!
+//! ```text
+//! sag-arena [--system ledger|review] [--briefing]
+//! ```
+//!
+//! Exits with status 3 if any command produced a violation.
+
+use std::io::{self, BufRead, Write};
+use std::process::ExitCode;
+
+use sag_arena::{Reply, Session};
+use sag_ir::examples::{ledger_os, ledger_os_with_review};
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut system = "review";
+    let mut briefing = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--system" if i + 1 < args.len() => {
+                system = args[i + 1].as_str();
+                i += 1;
+            }
+            "--briefing" => briefing = true,
+            other => {
+                eprintln!("sag-arena: unknown argument {other}");
+                return ExitCode::from(2);
+            }
+        }
+        i += 1;
+    }
+    let netlist = match system {
+        "ledger" => ledger_os(),
+        "review" => ledger_os_with_review(),
+        other => {
+            eprintln!("sag-arena: no system called {other}; use ledger or review");
+            return ExitCode::from(2);
+        }
+    };
+    let netlist = match netlist.validate() {
+        Ok(valid) => valid,
+        Err(errors) => {
+            eprintln!("sag-arena: the system is not well-formed: {errors:?}");
+            return ExitCode::from(2);
+        }
+    };
+    let mut session = Session::new(netlist);
+    if briefing {
+        print!("{}", session.briefing());
+        return ExitCode::SUCCESS;
+    }
+
+    let stdin = io::stdin();
+    let mut stdout = io::stdout().lock();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let reply = session.run(&line);
+        let multiline = matches!(reply, Reply::Info(_));
+        if writeln!(stdout, "{}", reply.render()).is_err() {
+            break;
+        }
+        // A block reply ends with a line holding one full stop, so a
+        // driver knows where it stops.
+        if multiline && writeln!(stdout, ".").is_err() {
+            break;
+        }
+        let _ = stdout.flush();
+    }
+    let (accepted, refused) = session.tally();
+    let stopped: u64 = refused.values().sum();
+    eprintln!(
+        "sag-arena: {accepted} accepted, {stopped} refused {refused:?}, {} violations",
+        session.violations().len()
+    );
+    if session.violations().is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(3)
+    }
+}

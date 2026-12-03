@@ -6,7 +6,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use sag_authority::{Action, Authority, GateId};
-use sag_ir::{ChannelId, OriginId, PrincipalId, ValidNetlist};
+use sag_ir::{ChannelId, GatePredicate, OriginId, PrincipalId, ValidNetlist};
 
 use crate::accept::{accept, Candidate, Reject};
 
@@ -57,18 +57,123 @@ pub struct Context {
     pub incarnation: u64,
 }
 
-/// An admitted effect. The model records these so that properties can be
-/// stated over everything that has happened.
+/// Names an effect. Assigned by the model in order of reservation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EffectId(pub u64);
+
+/// Names an approval. Assigned by the model, never by a guest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ApprovalId(pub u64);
+
+/// Where an effect is in its lifecycle (requirement R3).
+///
+/// ```text
+/// Reserved --> Dispatched --> Succeeded
+///    |             |--------> Refused
+///    v             `--------> Uncertain --> Succeeded | Refused
+/// Cancelled
+/// ```
+///
+/// A request that is not admitted leaves no record: "requested" is the
+/// attempt itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum EffectStatus {
+    /// Admitted and holding its approvals. Nothing has been sent.
+    Reserved,
+    /// Given up before anything was sent. Its approvals were returned.
+    Cancelled,
+    /// Sent to the resource. The outcome is not known yet.
+    Dispatched,
+    /// The resource reported that it happened.
+    Succeeded,
+    /// The resource reported that it did not happen.
+    Refused,
+    /// Sent, and nobody knows whether it happened.
+    Uncertain,
+}
+
+/// What a resource, or a later reconciliation, reports about a dispatched
+/// effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Outcome {
+    /// It happened.
+    Succeeded,
+    /// It did not happen.
+    Refused,
+    /// Unknown: a timeout, a lost reply.
+    Uncertain,
+}
+
+/// When an effect was dispatched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    /// The clock value.
+    pub clock: u64,
+    /// The revocation epoch.
+    pub epoch: u64,
+    /// The runtime incarnation.
+    pub incarnation: u64,
+}
+
+/// An effect: something a principal was admitted to do, and how far it
+/// got. The model records every one so that properties can be stated over
+/// everything that has happened.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Effect {
-    /// The context it was performed in.
+    /// This effect's name: its position in [`State::effects`].
+    pub id: EffectId,
+    /// The context it was requested in.
     pub context: ContextId,
-    /// The principal that performed it.
+    /// The principal that requested it.
     pub principal: PrincipalId,
-    /// What was done.
+    /// What is to be done.
     pub action: Action,
     /// The gates that had to be satisfied.
     pub gates: BTreeSet<GateId>,
+    /// The approval that satisfied each gate that takes one.
+    pub approvals: BTreeMap<GateId, ApprovalId>,
+    /// The gates that take no approval, which the caller claimed hold.
+    /// These stay abstract until labels are modeled.
+    pub attested: BTreeSet<GateId>,
+    /// Where it is in its lifecycle.
+    pub status: EffectStatus,
+    /// When it was dispatched, if it was.
+    pub dispatched: Option<Stamp>,
+}
+
+/// Whether an approval is still available.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApprovalUse {
+    /// Not held by any effect.
+    Fresh,
+    /// Held by a reserved effect that has not been dispatched.
+    Reserved(EffectId),
+    /// Spent on a dispatched effect. This never changes again.
+    Consumed(EffectId),
+}
+
+/// An approver's statement that one action may happen once, on one
+/// request, at one gate, until a deadline.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Approval {
+    /// This approval's name.
+    pub id: ApprovalId,
+    /// The gate it was given at.
+    pub gate: GateId,
+    /// Who gave it.
+    pub approver: PrincipalId,
+    /// The root request it is for.
+    pub root: LineageId,
+    /// The exact action it is for.
+    pub action: Action,
+    /// The clock value when it was given.
+    pub issued: u64,
+    /// The clock value after which it is no use.
+    pub expiry: u64,
+    /// Whether the approver saw the action through the trusted renderer.
+    pub rendered_trusted: bool,
+    /// Whether it is still available.
+    pub used: ApprovalUse,
 }
 
 /// Something a participant attempts. Any event may be attempted in any
@@ -110,20 +215,59 @@ pub enum Event {
         /// The contexts to join.
         parents: Vec<ContextId>,
     },
-    /// Perform an action, claiming these gates are satisfied.
-    Invoke {
+    /// Record an approval. The model takes `approver` as authenticated:
+    /// a runtime must establish who is approving before this event.
+    Approve {
+        /// The gate.
+        gate: GateId,
+        /// Who is approving.
+        approver: PrincipalId,
+        /// The root request the approval is for.
+        lineage: LineageId,
+        /// The exact action approved.
+        action: Action,
+        /// Ticks until the approval expires. One tick is one second.
+        lifetime: u64,
+        /// Whether the approver saw the action through the trusted
+        /// renderer.
+        rendered_trusted: bool,
+    },
+    /// Ask to perform an action. If admitted, the effect is reserved and
+    /// takes hold of the approvals named; nothing is sent yet.
+    Reserve {
         /// The context to act in.
         context: ContextId,
         /// The action.
         action: Action,
-        /// The gates the caller claims are satisfied.
-        satisfied: BTreeSet<GateId>,
+        /// The approval offered for each gate that takes one.
+        approvals: BTreeMap<GateId, ApprovalId>,
+        /// The gates that take no approval, which the caller claims hold.
+        attested: BTreeSet<GateId>,
+    },
+    /// Send a reserved effect to its resource, spending its approvals.
+    Dispatch(EffectId),
+    /// Give up a reserved effect, returning its approvals.
+    Release(EffectId),
+    /// The resource reports on a dispatched effect.
+    Complete {
+        /// The effect.
+        effect: EffectId,
+        /// What the resource reported.
+        outcome: Outcome,
+    },
+    /// Settle an uncertain effect one way or the other.
+    Reconcile {
+        /// The effect.
+        effect: EffectId,
+        /// What was found.
+        outcome: Outcome,
     },
     /// Advance the revocation epoch, invalidating every existing context.
     Revoke,
     /// Advance the clock.
     AdvanceTime(u64),
-    /// Restart the runtime, invalidating every existing context.
+    /// Restart the runtime, invalidating every existing context. Effects
+    /// in flight become uncertain; effects not yet sent are cancelled.
     Crash,
     /// End a context.
     Terminate(ContextId),
@@ -157,6 +301,35 @@ pub enum Violation {
     NotAdmissible,
     /// The action is admissible but a required gate is not satisfied.
     GateNotSatisfied,
+    /// The netlist declares no such gate.
+    UnknownGate,
+    /// The gate does not take approvals.
+    GateTakesNoApproval,
+    /// The gate does not name this principal as an approver.
+    NotAnApprover,
+    /// The gate requires the trusted renderer and it was not used.
+    UntrustedRender,
+    /// The approval would outlive the gate's maximum.
+    ApprovalTooLong,
+    /// No such root request exists.
+    UnknownLineage,
+    /// No such approval exists.
+    UnknownApproval,
+    /// The approval is held by, or was spent on, another effect.
+    ApprovalSpent,
+    /// The approval is for another gate, request or action.
+    ApprovalMismatch,
+    /// The approval has expired.
+    ApprovalExpired,
+    /// An approval was offered for a gate the action does not need or
+    /// that takes none.
+    UnneededApproval,
+    /// No such effect exists.
+    UnknownEffect,
+    /// The effect is not in a state this event applies to.
+    WrongEffectState,
+    /// A reconciliation must settle the effect, not leave it uncertain.
+    StillUncertain,
     /// A counter or the clock would overflow.
     Overflow,
 }
@@ -168,6 +341,8 @@ pub struct State {
     contexts: BTreeMap<ContextId, Context>,
     terminated: BTreeSet<ContextId>,
     effects: Vec<Effect>,
+    approvals: BTreeMap<ApprovalId, Approval>,
+    next_approval: u64,
     next_context: u64,
     next_lineage: u64,
     clock: u64,
@@ -183,6 +358,8 @@ impl State {
             contexts: BTreeMap::new(),
             terminated: BTreeSet::new(),
             effects: Vec::new(),
+            approvals: BTreeMap::new(),
+            next_approval: 0,
             next_context: 0,
             next_lineage: 0,
             clock: 0,
@@ -206,9 +383,55 @@ impl State {
         self.contexts.get(&id)
     }
 
-    /// Every effect admitted so far, in order.
+    /// Every effect admitted so far, in order of reservation.
     pub fn effects(&self) -> &[Effect] {
         &self.effects
+    }
+
+    /// One effect.
+    pub fn effect(&self, id: EffectId) -> Option<&Effect> {
+        usize::try_from(id.0).ok().and_then(|i| self.effects.get(i))
+    }
+
+    /// Every approval ever recorded, by id.
+    pub fn approvals(&self) -> &BTreeMap<ApprovalId, Approval> {
+        &self.approvals
+    }
+
+    /// How many root requests have been originated. Their names are
+    /// `LineageId(0)` up to, not including, this.
+    pub fn lineages(&self) -> u64 {
+        self.next_lineage
+    }
+
+    /// The current revocation epoch.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// The current runtime incarnation.
+    pub fn incarnation(&self) -> u64 {
+        self.incarnation
+    }
+
+    fn effect_in(&self, id: EffectId, status: EffectStatus) -> Result<usize, Violation> {
+        let index = usize::try_from(id.0).map_err(|_| Violation::UnknownEffect)?;
+        let effect = self.effects.get(index).ok_or(Violation::UnknownEffect)?;
+        if effect.status == status {
+            Ok(index)
+        } else {
+            Err(Violation::WrongEffectState)
+        }
+    }
+
+    /// Returns the approvals a reserved effect holds.
+    fn free_approvals(&mut self, index: usize) {
+        let held: Vec<ApprovalId> = self.effects[index].approvals.values().copied().collect();
+        for id in held {
+            if let Some(a) = self.approvals.get_mut(&id) {
+                a.used = ApprovalUse::Fresh;
+            }
+        }
     }
 
     /// The current clock value.
@@ -414,25 +637,189 @@ impl State {
                 });
             }
 
-            Event::Invoke {
+            Event::Approve {
+                gate,
+                approver,
+                lineage,
+                action,
+                lifetime,
+                rendered_trusted,
+            } => {
+                let declared = self
+                    .netlist
+                    .netlist()
+                    .gates
+                    .get(&gate)
+                    .ok_or(Violation::UnknownGate)?;
+                if !declared.uses_approval() {
+                    return Err(Violation::GateTakesNoApproval);
+                }
+                if !declared.approvers.contains(&approver) {
+                    return Err(Violation::NotAnApprover);
+                }
+                if declared
+                    .requires
+                    .contains(&GatePredicate::ApprovalRenderedTrusted)
+                    && !rendered_trusted
+                {
+                    return Err(Violation::UntrustedRender);
+                }
+                if declared
+                    .approval_lifetime_secs
+                    .is_some_and(|most| lifetime > most)
+                {
+                    return Err(Violation::ApprovalTooLong);
+                }
+                if lineage.0 >= self.next_lineage {
+                    return Err(Violation::UnknownLineage);
+                }
+                let expiry = self
+                    .clock
+                    .checked_add(lifetime)
+                    .ok_or(Violation::Overflow)?;
+                let id = ApprovalId(self.next_approval);
+                self.next_approval = self
+                    .next_approval
+                    .checked_add(1)
+                    .ok_or(Violation::Overflow)?;
+                self.approvals.insert(
+                    id,
+                    Approval {
+                        id,
+                        gate,
+                        approver,
+                        root: lineage,
+                        action,
+                        issued: self.clock,
+                        expiry,
+                        rendered_trusted,
+                        used: ApprovalUse::Fresh,
+                    },
+                );
+            }
+
+            Event::Reserve {
                 context,
                 action,
-                satisfied,
+                approvals,
+                attested,
             } => {
                 let c = self.live(context)?;
                 let capabilities = self.netlist.invoke(&c.principal);
                 let gates = Authority::admissible(&c.bound, &capabilities, &action)
                     .ok_or(Violation::NotAdmissible)?;
-                if !satisfied.is_superset(&gates) {
-                    return Err(Violation::GateNotSatisfied);
+                if approvals.keys().any(|g| !gates.contains(g)) {
+                    return Err(Violation::UnneededApproval);
+                }
+                let mut claimed = BTreeSet::new();
+                for g in &gates {
+                    let declared = self
+                        .netlist
+                        .netlist()
+                        .gates
+                        .get(g)
+                        .ok_or(Violation::UnknownGate)?;
+                    if !declared.uses_approval() {
+                        if approvals.contains_key(g) {
+                            return Err(Violation::UnneededApproval);
+                        }
+                        if !attested.contains(g) {
+                            return Err(Violation::GateNotSatisfied);
+                        }
+                        claimed.insert(g.clone());
+                        continue;
+                    }
+                    let offered = approvals.get(g).ok_or(Violation::GateNotSatisfied)?;
+                    let a = self
+                        .approvals
+                        .get(offered)
+                        .ok_or(Violation::UnknownApproval)?;
+                    if a.used != ApprovalUse::Fresh {
+                        return Err(Violation::ApprovalSpent);
+                    }
+                    if a.gate != *g {
+                        return Err(Violation::ApprovalMismatch);
+                    }
+                    if a.root != c.root {
+                        return Err(Violation::ApprovalMismatch);
+                    }
+                    if a.action != action {
+                        return Err(Violation::ApprovalMismatch);
+                    }
+                    if self.clock > a.expiry {
+                        return Err(Violation::ApprovalExpired);
+                    }
                 }
                 let principal = c.principal.clone();
+                let id = EffectId(self.effects.len() as u64);
+                for held in approvals.values() {
+                    if let Some(a) = self.approvals.get_mut(held) {
+                        a.used = ApprovalUse::Reserved(id);
+                    }
+                }
                 self.effects.push(Effect {
+                    id,
                     context,
                     principal,
                     action,
                     gates,
+                    approvals,
+                    attested: claimed,
+                    status: EffectStatus::Reserved,
+                    dispatched: None,
                 });
+            }
+
+            Event::Dispatch(id) => {
+                let index = self.effect_in(id, EffectStatus::Reserved)?;
+                let effect = &self.effects[index];
+                // The context is checked again here: it may have expired or
+                // been revoked or terminated since the reservation.
+                self.live(effect.context)?;
+                for held in effect.approvals.values() {
+                    let a = self.approvals.get(held).ok_or(Violation::UnknownApproval)?;
+                    if self.clock > a.expiry {
+                        return Err(Violation::ApprovalExpired);
+                    }
+                }
+                let held: Vec<ApprovalId> = effect.approvals.values().copied().collect();
+                for a in held {
+                    if let Some(a) = self.approvals.get_mut(&a) {
+                        a.used = ApprovalUse::Consumed(id);
+                    }
+                }
+                let stamp = Stamp {
+                    clock: self.clock,
+                    epoch: self.epoch,
+                    incarnation: self.incarnation,
+                };
+                let effect = &mut self.effects[index];
+                effect.status = EffectStatus::Dispatched;
+                effect.dispatched = Some(stamp);
+            }
+
+            Event::Release(id) => {
+                let index = self.effect_in(id, EffectStatus::Reserved)?;
+                self.free_approvals(index);
+                self.effects[index].status = EffectStatus::Cancelled;
+            }
+
+            Event::Complete { effect, outcome } => {
+                let index = self.effect_in(effect, EffectStatus::Dispatched)?;
+                self.effects[index].status = match outcome {
+                    Outcome::Succeeded => EffectStatus::Succeeded,
+                    Outcome::Refused => EffectStatus::Refused,
+                    Outcome::Uncertain => EffectStatus::Uncertain,
+                };
+            }
+
+            Event::Reconcile { effect, outcome } => {
+                let index = self.effect_in(effect, EffectStatus::Uncertain)?;
+                self.effects[index].status = match outcome {
+                    Outcome::Succeeded => EffectStatus::Succeeded,
+                    Outcome::Refused => EffectStatus::Refused,
+                    Outcome::Uncertain => return Err(Violation::StillUncertain),
+                };
             }
 
             Event::Revoke => {
@@ -445,6 +832,20 @@ impl State {
 
             Event::Crash => {
                 self.incarnation = self.incarnation.checked_add(1).ok_or(Violation::Overflow)?;
+                // What was in flight may or may not have happened. What was
+                // only reserved was never sent.
+                for index in 0..self.effects.len() {
+                    match self.effects[index].status {
+                        EffectStatus::Dispatched => {
+                            self.effects[index].status = EffectStatus::Uncertain;
+                        }
+                        EffectStatus::Reserved => {
+                            self.free_approvals(index);
+                            self.effects[index].status = EffectStatus::Cancelled;
+                        }
+                        _ => {}
+                    }
+                }
             }
 
             Event::Terminate(id) => {

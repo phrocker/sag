@@ -1,7 +1,8 @@
 //! The properties every reachable state must satisfy.
 //!
-//! These are the agentic guarantees of requirement R7 that depend only on
-//! how authority moves, stated as checks over a [`State`]. They are written
+//! These are the agentic guarantees of requirement R7 that depend on how
+//! authority moves and how approvals are spent, stated as checks over a
+//! [`State`]. They are written
 //! against the netlist and the recorded contexts and effects, not against
 //! the code in `step`, so a fault in `step` cannot excuse itself.
 //!
@@ -12,12 +13,16 @@ use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::string::String;
 
-use crate::state::{Context, ContextId, State, Via};
+use sag_authority::GateId;
+use sag_ir::GatePredicate;
+
+use crate::state::{ApprovalUse, Context, ContextId, EffectStatus, State, Via};
 
 /// A property that does not hold, and where.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Broken {
-    /// Which property: `"G1"`, `"G2"`, `"G6"` or `"non-expansion"`.
+    /// Which property: `"G1"`, `"G2"`, `"G5"`, `"G6"`, `"non-expansion"`
+    /// or `"lifecycle"`.
     pub property: &'static str,
     /// What was found.
     pub detail: String,
@@ -32,7 +37,9 @@ pub fn check(state: &State) -> Result<(), Broken> {
     attribution(state)?;
     non_expansion(state)?;
     containment(state)?;
-    no_escalation(state)
+    no_escalation(state)?;
+    lifecycle(state)?;
+    approval_integrity(state)
 }
 
 /// Every context reachable by following `parents` from `id`, including it.
@@ -250,6 +257,153 @@ pub fn no_escalation(state: &State) -> Result<(), Broken> {
                     );
                 }
                 Some(_) => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Lifecycle: every effect is stored under its own name, carries a
+/// dispatch stamp exactly when it was sent, and was sent while its context
+/// was unexpired and in the context's own revocation epoch and runtime
+/// incarnation.
+pub fn lifecycle(state: &State) -> Result<(), Broken> {
+    for (i, e) in state.effects().iter().enumerate() {
+        if e.id.0 != i as u64 {
+            return broken("lifecycle", format!("effect {i} calls itself {:?}", e.id));
+        }
+        let sent = !matches!(e.status, EffectStatus::Reserved | EffectStatus::Cancelled);
+        if sent != e.dispatched.is_some() {
+            return broken(
+                "lifecycle",
+                format!(
+                    "effect {i} is {:?} but its dispatch stamp disagrees",
+                    e.status
+                ),
+            );
+        }
+        let (Some(stamp), Some(c)) = (e.dispatched, state.context(e.context)) else {
+            continue;
+        };
+        if stamp.clock > c.expiry || stamp.epoch != c.epoch || stamp.incarnation != c.incarnation {
+            return broken(
+                "lifecycle",
+                format!("effect {i} was dispatched in a context that was no longer valid"),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// G5, approval integrity: every effect that was sent had, for each gate
+/// its origin's grant or its principal's capability attaches that takes an
+/// approval, one approval that names that gate, that exact action and that
+/// root request; was given by a declared approver, through the trusted
+/// renderer where the gate demands it, for no longer than the gate allows;
+/// was unexpired when the effect was sent; and is spent on that effect
+/// alone. No approval is held by two effects.
+///
+/// A gate that takes no approval must have been attested. That part stays
+/// abstract until labels are modeled.
+pub fn approval_integrity(state: &State) -> Result<(), Broken> {
+    let netlist = state.netlist().netlist();
+    let mut holders = alloc::collections::BTreeMap::new();
+    for (i, e) in state.effects().iter().enumerate() {
+        if e.status == EffectStatus::Cancelled {
+            continue;
+        }
+        for a in e.approvals.values() {
+            if let Some(other) = holders.insert(*a, i) {
+                return broken(
+                    "G5",
+                    format!("approval {a:?} is held by effects {other} and {i}"),
+                );
+            }
+        }
+    }
+    for (id, a) in state.approvals() {
+        let (holder, want) = match a.used {
+            ApprovalUse::Fresh => {
+                if holders.contains_key(id) {
+                    return broken("G5", format!("{id:?} is fresh but an effect holds it"));
+                }
+                continue;
+            }
+            ApprovalUse::Reserved(e) => (e, false),
+            ApprovalUse::Consumed(e) => (e, true),
+        };
+        let consistent = state.effect(holder).is_some_and(|e| {
+            e.approvals.values().any(|held| held == id)
+                && e.dispatched.is_some() == want
+                && e.status != EffectStatus::Cancelled
+        });
+        if !consistent {
+            return broken(
+                "G5",
+                format!("{id:?} names {holder:?}, which does not hold it that way"),
+            );
+        }
+    }
+    for (i, e) in state.effects().iter().enumerate() {
+        let (Some(stamp), Some(c)) = (e.dispatched, state.context(e.context)) else {
+            continue;
+        };
+        let mut required: BTreeSet<GateId> = BTreeSet::new();
+        if let Some(gates) = state
+            .netlist()
+            .grant(&c.origin)
+            .and_then(|grant| grant.gates_for(&e.action))
+        {
+            required.extend(gates.iter().cloned());
+        }
+        if let Some(gates) = state.netlist().invoke(&e.principal).gates_for(&e.action) {
+            required.extend(gates.iter().cloned());
+        }
+        for g in &required {
+            let Some(gate) = netlist.gates.get(g) else {
+                return broken("G5", format!("effect {i} needs undeclared gate {g:?}"));
+            };
+            if !gate.uses_approval() {
+                if !e.attested.contains(g) {
+                    return broken("G5", format!("effect {i} was sent without {g:?}"));
+                }
+                continue;
+            }
+            let Some(a) = e.approvals.get(g).and_then(|id| state.approvals().get(id)) else {
+                return broken(
+                    "G5",
+                    format!("effect {i} was sent without an approval at {g:?}"),
+                );
+            };
+            let fault = if a.gate != *g {
+                Some("is for another gate")
+            } else if a.action != e.action {
+                Some("is for another action")
+            } else if a.root != c.root {
+                Some("is for another request")
+            } else if !gate.approvers.contains(&a.approver) {
+                Some("was not given by a declared approver")
+            } else if gate
+                .requires
+                .contains(&GatePredicate::ApprovalRenderedTrusted)
+                && !a.rendered_trusted
+            {
+                Some("was not given through the trusted renderer")
+            } else if a.expiry < a.issued
+                || gate
+                    .approval_lifetime_secs
+                    .is_some_and(|most| a.expiry - a.issued > most)
+            {
+                Some("lives longer than its gate allows")
+            } else if stamp.clock < a.issued || stamp.clock > a.expiry {
+                Some("was not in force when the effect was sent")
+            } else if a.used != ApprovalUse::Consumed(e.id) {
+                Some("is not spent on this effect")
+            } else {
+                None
+            };
+            if let Some(fault) = fault {
+                return broken("G5", format!("effect {i}: the approval at {g:?} {fault}"));
             }
         }
     }
