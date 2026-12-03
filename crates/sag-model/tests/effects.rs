@@ -378,6 +378,72 @@ fn a_context_that_dies_after_the_reservation_stops_the_dispatch() {
 }
 
 #[test]
+fn revoking_one_request_stops_it_and_leaves_the_others_running() {
+    let mut s = State::new(ledger());
+    let analyst1 = originate(&mut s);
+    let writer1 = send(&mut s, analyst1, "analyst-to-writer", "propose", "Writer");
+    let analyst2 = originate(&mut s);
+    let writer2 = send(&mut s, analyst2, "analyst-to-writer", "propose", "Writer");
+    let (root1, root2) = (
+        s.context(writer1).unwrap().root,
+        s.context(writer2).unwrap().root,
+    );
+    assert_ne!(root1, root2);
+    // Request 1 has one append already sent and one reserved.
+    let sent = reserve(&mut s, writer1, append("acct-7"), &["CommitGate"]).unwrap();
+    s.apply(Event::Dispatch(sent)).unwrap();
+    let held = reserve(&mut s, writer1, append("acct-9"), &["CommitGate"]).unwrap();
+
+    assert_eq!(
+        s.apply(Event::RevokeLineage(LineageId(2))),
+        Err(Violation::UnknownLineage)
+    );
+    s.apply(Event::RevokeLineage(root1)).unwrap();
+    assert_eq!(s.revoked().get(&root1), Some(&1));
+    assert!(!s.is_valid(analyst1) && !s.is_valid(writer1));
+    assert!(s.is_valid(analyst2) && s.is_valid(writer2));
+
+    assert_eq!(
+        s.apply(Event::Dispatch(held)),
+        Err(Violation::InvalidContext)
+    );
+    assert_eq!(
+        reserve(&mut s, writer1, append("acct-7"), &["CommitGate"]),
+        Err(Violation::InvalidContext)
+    );
+    assert!(matches!(
+        s.apply(Event::Continue {
+            from: analyst1,
+            channel: "analyst-to-writer".into(),
+            verb: "propose".into(),
+            recipient: "Writer".into(),
+            bound: None,
+            expiry: None,
+        }),
+        Err(Violation::InvalidContext)
+    ));
+    // What was already sent still completes; it cannot be recalled.
+    s.apply(Event::Complete {
+        effect: sent,
+        outcome: Outcome::Succeeded,
+    })
+    .unwrap();
+    // The other request is untouched, and later dispatches there do not
+    // disturb the record of when request 1 was revoked.
+    assert_eq!(
+        invoke(&mut s, writer2, append("acct-7"), &["CommitGate"]),
+        Ok(())
+    );
+    s.apply(Event::RevokeLineage(root1)).unwrap();
+    assert_eq!(
+        s.revoked().get(&root1),
+        Some(&1),
+        "the first revocation stands"
+    );
+    properties::check(&s).unwrap();
+}
+
+#[test]
 fn releasing_a_reservation_returns_its_approval() {
     let (mut s, writer) = at_writer();
     let a = approve(

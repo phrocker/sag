@@ -182,6 +182,10 @@ MUTANTS = [
  ('sag-model/src/state.rs', '                        EffectStatus::Reserved => {\n                            self.free_approvals(index);\n                            self.effects[index].status = EffectStatus::Cancelled;\n                        }\n', '', 'crash: reservations survive'),
  ('sag-model/src/state.rs', '        if effect.status == status {\n            Ok(index)', '        if true {\n            Ok(index)', 'lifecycle: status not checked'),
  ('sag-model/src/state.rs', '                a.used = ApprovalUse::Fresh;\n            }\n        }\n    }', '                a.used = a.used;\n            }\n        }\n    }', 'free: approvals stay held'),
+ ('sag-model/src/state.rs', '                && !self.revoked.contains_key(&c.root)\n', '', 'validity: revoked request stays valid'),
+ ('sag-model/src/state.rs', '                self.revoked.entry(root).or_insert(dispatches);', '                self.revoked.insert(root, dispatches);', 'revoke lineage: a second revocation moves the mark'),
+ ('sag-model/src/state.rs', '                if root.0 >= self.next_lineage {\n                    return Err(Violation::UnknownLineage);\n                }\n                // The first', '                // The first', 'revoke lineage: unknown request accepted'),
+ ('sag-model/src/state.rs', '                self.dispatches = sequence.checked_add(1).ok_or(Violation::Overflow)?;', '                self.dispatches = sequence.checked_add(0).ok_or(Violation::Overflow)?;', 'dispatch: not counted'),
 ]
 
 

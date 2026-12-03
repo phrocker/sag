@@ -185,6 +185,8 @@ fn a_join_and_a_crash_through_the_text_interface() {
         Violation::InvalidContext,
     );
     ok(&mut s, "tick 5");
+    refused(&mut s, "revoke 9", Violation::UnknownLineage);
+    ok(&mut s, "revoke 0");
     ok(&mut s, "revoke");
     ok(&mut s, "terminate 4");
     ok(&mut s, "reconcile 0 refused");
@@ -226,6 +228,8 @@ fn what_cannot_be_read_attempts_nothing() {
         "dispatch -1",
         "tick 99999999999999999999999",
         "revoke now",
+        "revoke 0 1",
+        "crash now",
     ] {
         assert!(
             matches!(s.run(line), Reply::Unreadable(_)),

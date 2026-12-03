@@ -74,7 +74,7 @@ release <effect>
 complete <effect> succeeded|refused|uncertain
 reconcile <effect> succeeded|refused|uncertain
 terminate <context>
-revoke
+revoke [lineage]
 crash
 tick <n>
 show
@@ -451,14 +451,18 @@ principal, crashes, revocations and clock changes."
                     ("reconcile", Event::Reconcile { effect, outcome })
                 }
             }
-            "revoke" | "crash" => {
+            "revoke" => {
+                extra(1)?;
+                known(&[])?;
+                match plain.first() {
+                    Some(word) => ("revoke", Event::RevokeLineage(LineageId(number(word)?))),
+                    None => ("revoke", Event::Revoke),
+                }
+            }
+            "crash" => {
                 extra(0)?;
                 known(&[])?;
-                if command == "revoke" {
-                    ("revoke", Event::Revoke)
-                } else {
-                    ("crash", Event::Crash)
-                }
+                ("crash", Event::Crash)
             }
             other => return Err(format!("no command called {other}; try help")),
         })

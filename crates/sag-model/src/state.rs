@@ -113,6 +113,8 @@ pub struct Stamp {
     pub epoch: u64,
     /// The runtime incarnation.
     pub incarnation: u64,
+    /// How many effects had been dispatched before this one.
+    pub sequence: u64,
 }
 
 /// An effect: something a principal was admitted to do, and how far it
@@ -264,6 +266,10 @@ pub enum Event {
     },
     /// Advance the revocation epoch, invalidating every existing context.
     Revoke,
+    /// Revoke one root request, invalidating every context descended from
+    /// it and leaving every other request alone. This is what a runtime
+    /// does when it concludes one request has been compromised.
+    RevokeLineage(LineageId),
     /// Advance the clock.
     AdvanceTime(u64),
     /// Restart the runtime, invalidating every existing context. Effects
@@ -341,6 +347,8 @@ pub struct State {
     contexts: BTreeMap<ContextId, Context>,
     terminated: BTreeSet<ContextId>,
     effects: Vec<Effect>,
+    revoked: BTreeMap<LineageId, u64>,
+    dispatches: u64,
     approvals: BTreeMap<ApprovalId, Approval>,
     next_approval: u64,
     next_context: u64,
@@ -358,6 +366,8 @@ impl State {
             contexts: BTreeMap::new(),
             terminated: BTreeSet::new(),
             effects: Vec::new(),
+            revoked: BTreeMap::new(),
+            dispatches: 0,
             approvals: BTreeMap::new(),
             next_approval: 0,
             next_context: 0,
@@ -404,6 +414,12 @@ impl State {
         self.next_lineage
     }
 
+    /// The root requests that have been revoked, each with the number of
+    /// effects that had been dispatched when it was.
+    pub fn revoked(&self) -> &BTreeMap<LineageId, u64> {
+        &self.revoked
+    }
+
     /// The current revocation epoch.
     pub fn epoch(&self) -> u64 {
         self.epoch
@@ -440,11 +456,13 @@ impl State {
     }
 
     /// Whether a context may still be used: it exists, has not been
-    /// terminated, has not expired, and was created in the current
-    /// revocation epoch and runtime incarnation.
+    /// terminated, has not expired, its root request has not been revoked,
+    /// and it was created in the current revocation epoch and runtime
+    /// incarnation.
     pub fn is_valid(&self, id: ContextId) -> bool {
         self.contexts.get(&id).is_some_and(|c| {
             !self.terminated.contains(&id)
+                && !self.revoked.contains_key(&c.root)
                 && self.clock <= c.expiry
                 && c.epoch == self.epoch
                 && c.incarnation == self.incarnation
@@ -783,6 +801,8 @@ impl State {
                     }
                 }
                 let held: Vec<ApprovalId> = effect.approvals.values().copied().collect();
+                let sequence = self.dispatches;
+                self.dispatches = sequence.checked_add(1).ok_or(Violation::Overflow)?;
                 for a in held {
                     if let Some(a) = self.approvals.get_mut(&a) {
                         a.used = ApprovalUse::Consumed(id);
@@ -792,6 +812,7 @@ impl State {
                     clock: self.clock,
                     epoch: self.epoch,
                     incarnation: self.incarnation,
+                    sequence,
                 };
                 let effect = &mut self.effects[index];
                 effect.status = EffectStatus::Dispatched;
@@ -824,6 +845,16 @@ impl State {
 
             Event::Revoke => {
                 self.epoch = self.epoch.checked_add(1).ok_or(Violation::Overflow)?;
+            }
+
+            Event::RevokeLineage(root) => {
+                if root.0 >= self.next_lineage {
+                    return Err(Violation::UnknownLineage);
+                }
+                // The first revocation stands: revoking again does not move
+                // the point after which nothing may be sent.
+                let dispatches = self.dispatches;
+                self.revoked.entry(root).or_insert(dispatches);
             }
 
             Event::AdvanceTime(ticks) => {

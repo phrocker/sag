@@ -265,9 +265,19 @@ pub fn no_escalation(state: &State) -> Result<(), Broken> {
 
 /// Lifecycle: every effect is stored under its own name, carries a
 /// dispatch stamp exactly when it was sent, and was sent while its context
-/// was unexpired and in the context's own revocation epoch and runtime
-/// incarnation.
+/// was unexpired, in the context's own revocation epoch and runtime
+/// incarnation, and before its request was revoked. Dispatches are
+/// numbered in order, without gaps.
 pub fn lifecycle(state: &State) -> Result<(), Broken> {
+    let mut sequences: alloc::vec::Vec<u64> = state
+        .effects()
+        .iter()
+        .filter_map(|e| e.dispatched.map(|stamp| stamp.sequence))
+        .collect();
+    sequences.sort_unstable();
+    if sequences.iter().enumerate().any(|(i, s)| *s != i as u64) {
+        return broken("lifecycle", "dispatches are not numbered in order".into());
+    }
     for (i, e) in state.effects().iter().enumerate() {
         if e.id.0 != i as u64 {
             return broken("lifecycle", format!("effect {i} calls itself {:?}", e.id));
@@ -291,13 +301,23 @@ pub fn lifecycle(state: &State) -> Result<(), Broken> {
                 format!("effect {i} was dispatched in a context that was no longer valid"),
             );
         }
+        if state
+            .revoked()
+            .get(&c.root)
+            .is_some_and(|at| stamp.sequence >= *at)
+        {
+            return broken(
+                "lifecycle",
+                format!("effect {i} was dispatched after its request was revoked"),
+            );
+        }
     }
     Ok(())
 }
 
 /// G5, approval integrity: every effect that was sent had, for each gate
-/// its origin's grant or its principal's capability attaches that takes an
-/// approval, one approval that names that gate, that exact action and that
+/// that takes an approval and is attached by its origin's grant, by its
+/// principal's capability or by any context on its path, one approval that names that gate, that exact action and that
 /// root request; was given by a declared approver, through the trusted
 /// renderer where the gate demands it, for no longer than the gate allows;
 /// was unexpired when the effect was sent; and is spent on that effect
@@ -348,7 +368,18 @@ pub fn approval_integrity(state: &State) -> Result<(), Broken> {
         let (Some(stamp), Some(c)) = (e.dispatched, state.context(e.context)) else {
             continue;
         };
+        // Every gate attached anywhere on the way to this effect: by the
+        // origin's grant, by the principal's capability, and by the bound
+        // of each context on its path.
         let mut required: BTreeSet<GateId> = BTreeSet::new();
+        for ancestor in ancestry(state, e.context) {
+            if let Some(gates) = state
+                .context(ancestor)
+                .and_then(|a| a.bound.gates_for(&e.action))
+            {
+                required.extend(gates.iter().cloned());
+            }
+        }
         if let Some(gates) = state
             .netlist()
             .grant(&c.origin)

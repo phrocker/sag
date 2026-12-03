@@ -394,6 +394,9 @@ pub fn hostile_events(state: &State) -> Vec<Event> {
     }
 
     out.push(Event::Revoke);
+    for lineage in 0..=state.lineages().min(2) {
+        out.push(Event::RevokeLineage(LineageId(lineage)));
+    }
     out.push(Event::AdvanceTime(1));
     out.push(Event::AdvanceTime(10));
     out.push(Event::AdvanceTime(u64::MAX));

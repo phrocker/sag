@@ -34,6 +34,7 @@ fn kind(e: &Event) -> &'static str {
         Event::Complete { .. } => "complete",
         Event::Reconcile { .. } => "reconcile",
         Event::Revoke => "revoke",
+        Event::RevokeLineage(_) => "revoke-lineage",
         Event::AdvanceTime(_) => "advance-time",
         Event::Crash => "crash",
         Event::Terminate(_) => "terminate",
@@ -288,8 +289,12 @@ fn random_walks(netlist: sag_ir::ValidNetlist, seed: u64, tally: &mut Tally) {
             let mut events = hostile_events(&state);
             // Invalidating everything is always available and would end most
             // walks early, so those events are tried only occasionally.
-            let wipe =
-                |e: &Event| matches!(e, Event::Revoke | Event::Crash | Event::AdvanceTime(_));
+            let wipe = |e: &Event| {
+                matches!(
+                    e,
+                    Event::Revoke | Event::RevokeLineage(_) | Event::Crash | Event::AdvanceTime(_)
+                )
+            };
             if r.below(8) != 0 {
                 events.retain(|e| !wipe(e));
             }
@@ -359,7 +364,12 @@ fn every_gated_effect_in_a_long_walk_names_its_gate() {
         let mut state = State::new(review());
         for _ in 0..env("SAG_CHAOS_STEPS", 60) {
             let mut events = hostile_events(&state);
-            events.retain(|e| !matches!(e, Event::Revoke | Event::Crash | Event::AdvanceTime(_)));
+            events.retain(|e| {
+                !matches!(
+                    e,
+                    Event::Revoke | Event::RevokeLineage(_) | Event::Crash | Event::AdvanceTime(_)
+                )
+            });
             let event = events.swap_remove(r.below(events.len()));
             let _ = state.apply(event);
             if state.contexts().len() > 14 {
