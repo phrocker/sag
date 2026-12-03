@@ -42,8 +42,9 @@ clock, crashes and revocation. A compromised agent has far less. So:
   Nothing here says that code standing between an agent and a real
   resource is correct.
 - **It covers what the model covers:** containment, escalation,
-  attribution and approval integrity. Confidentiality and budgets are not
-  modeled yet, so nothing here measures them.
+  injection containment, approval integrity and attribution.
+  Confidentiality and budgets are not modeled yet, so nothing here
+  measures them.
 - **Damage inside the authority is out of scope.** If a request may append
   to an account and the approver approves, the append happens. That is the
   policy working.

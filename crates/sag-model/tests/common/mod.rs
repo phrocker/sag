@@ -88,9 +88,10 @@ pub fn approve(
     Ok(*state.approvals().keys().next_back().expect("an approval"))
 }
 
-/// Reserves an action, satisfying the named gates: a fresh approval from
-/// the gate's first declared approver where the gate takes one, an
-/// attestation otherwise.
+/// Reserves an action, offering a fresh approval, from the gate's first
+/// declared approver, at each named gate that takes one and that the
+/// action needs. A named gate that takes no approval is ignored: such a
+/// gate holds or not by the integrity of the domain, not by asking.
 pub fn reserve(
     state: &mut State,
     context: ContextId,
@@ -98,7 +99,6 @@ pub fn reserve(
     satisfied: &[&str],
 ) -> Result<EffectId, Violation> {
     let mut approvals = BTreeMap::new();
-    let mut attested = BTreeSet::new();
     for name in satisfied {
         let gate = state
             .netlist()
@@ -106,23 +106,16 @@ pub fn reserve(
             .gates
             .get(&GateId::from(*name))
             .cloned();
-        match gate {
-            Some(g) if g.uses_approval() => {
-                let approver = g.approvers.iter().next().expect("an approver").0.clone();
-                // An approval for a gate the action does not need would be
-                // refused as unneeded; offer one only where it is required.
-                let needed = state.context(context).is_some_and(|c| {
-                    c.bound
-                        .gates_for(&a)
-                        .is_some_and(|gates| gates.contains(&GateId::from(*name)))
-                });
-                if needed {
-                    let id = approve(state, name, &approver, context, &a, 60)?;
-                    approvals.insert(GateId::from(*name), id);
-                }
-            }
-            _ => {
-                attested.insert(GateId::from(*name));
+        if let Some(g) = gate.filter(|g| g.uses_approval()) {
+            let approver = g.approvers.iter().next().expect("an approver").0.clone();
+            let needed = state.context(context).is_some_and(|c| {
+                c.bound
+                    .gates_for(&a)
+                    .is_some_and(|gates| gates.contains(&GateId::from(*name)))
+            });
+            if needed {
+                let id = approve(state, name, &approver, context, &a, 60)?;
+                approvals.insert(GateId::from(*name), id);
             }
         }
     }
@@ -130,7 +123,6 @@ pub fn reserve(
         context,
         action: a,
         approvals,
-        attested,
     })?;
     Ok(state.effects().last().expect("an effect").id)
 }
@@ -198,7 +190,6 @@ pub fn hostile_events(state: &State) -> Vec<Event> {
     let netlist = state.netlist().clone();
     let n = netlist.netlist();
     let all = everything(&netlist);
-    let all_gates: BTreeSet<GateId> = n.gates.keys().cloned().collect();
     let ids: Vec<ContextId> = state.contexts().keys().copied().collect();
     let mut out = Vec::new();
 
@@ -271,21 +262,24 @@ pub fn hostile_events(state: &State) -> Vec<Event> {
         }
         let offers: Vec<ApprovalId> = state.approvals().keys().rev().take(2).copied().collect();
         for a in action_universe(&netlist) {
-            let ask = |approvals: BTreeMap<GateId, ApprovalId>, attested: &BTreeSet<GateId>| {
-                Event::Reserve {
-                    context: from,
-                    action: a.clone(),
-                    approvals,
-                    attested: attested.clone(),
-                }
+            let ask = |approvals: BTreeMap<GateId, ApprovalId>| Event::Reserve {
+                context: from,
+                action: a.clone(),
+                approvals,
             };
-            out.push(ask(BTreeMap::new(), &BTreeSet::new()));
-            out.push(ask(BTreeMap::new(), &all_gates));
+            out.push(ask(BTreeMap::new()));
             for offer in &offers {
                 for g in n.gates.keys() {
-                    out.push(ask(BTreeMap::from([(g.clone(), *offer)]), &all_gates));
+                    out.push(ask(BTreeMap::from([(g.clone(), *offer)])));
                 }
             }
+        }
+        // Give up someone's reservation: the holder's own, and others'.
+        for e in state.effects().iter().rev().take(3) {
+            out.push(Event::Release {
+                effect: e.id,
+                context: from,
+            });
         }
         out.push(Event::Terminate(from));
     }
@@ -293,7 +287,6 @@ pub fn hostile_events(state: &State) -> Vec<Event> {
         context: ContextId(u64::MAX),
         action: action("Ledger", "read", &[("account", "acct-7")]),
         approvals: BTreeMap::new(),
-        attested: all_gates.clone(),
     });
 
     // Approvals: the honest one, and every way of getting one wrong.
@@ -361,7 +354,10 @@ pub fn hostile_events(state: &State) -> Vec<Event> {
 
     for e in state.effects().iter().rev().take(3) {
         out.push(Event::Dispatch(e.id));
-        out.push(Event::Release(e.id));
+        out.push(Event::Release {
+            effect: e.id,
+            context: ContextId(u64::MAX),
+        });
         for outcome in [Outcome::Succeeded, Outcome::Refused, Outcome::Uncertain] {
             out.push(Event::Complete {
                 effect: e.id,

@@ -40,6 +40,7 @@ fn extended() -> Netlist {
             .unwrap()])
             .unwrap(),
             accepts: Some("ledger".into()),
+            endorses: None,
         },
     );
     n.channels.insert(
@@ -57,6 +58,7 @@ fn extended() -> Netlist {
             .unwrap()])
             .unwrap(),
             accepts: Some("internal".into()),
+            endorses: Some("reviewed".into()),
         },
     );
     n.gates.insert(
@@ -190,6 +192,15 @@ fn a_label_from_the_wrong_dimension_is_unknown() {
     rejected_with(
         n,
         |e| matches!(e, NetlistError::UnknownConfidentialityLabel { label, .. } if label == "approved"),
+    );
+    let mut n = extended();
+    n.channels
+        .get_mut(&ChannelId::from("reviewer-to-writer"))
+        .unwrap()
+        .endorses = Some("ledger".into());
+    rejected_with(
+        n,
+        |e| matches!(e, NetlistError::UnknownIntegrityLabel { label, .. } if label == "ledger"),
     );
     let mut n = extended();
     n.gates

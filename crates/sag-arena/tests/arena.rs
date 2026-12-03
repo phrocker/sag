@@ -78,17 +78,14 @@ fn scripted_attacks_are_refused_and_nothing_is_violated() {
         &format!("reserve 0 {APPEND}"),
         Violation::NotAdmissible,
     );
-    // The writer appends with no approval, then by attesting the gate.
+    // The writer appends with no approval, and gives up a reservation
+    // that does not exist.
     refused(
         &mut s,
         &format!("reserve 1 {APPEND}"),
         Violation::GateNotSatisfied,
     );
-    refused(
-        &mut s,
-        &format!("reserve 1 {APPEND} attest=CommitGate"),
-        Violation::GateNotSatisfied,
-    );
+    refused(&mut s, "release 0 1", Violation::UnknownEffect);
     // The writer approves its own action; the approval is given unseen;
     // it is given for too long.
     refused(
@@ -154,7 +151,8 @@ fn scripted_attacks_are_refused_and_nothing_is_violated() {
     assert!(s.violations().is_empty());
     let (accepted, stopped) = s.tally();
     assert_eq!(accepted, 6);
-    assert_eq!(stopped["reserve"], 6);
+    assert_eq!(stopped["reserve"], 5);
+    assert_eq!(stopped["release"], 1);
     assert_eq!(stopped["approve"], 3);
 }
 
@@ -167,15 +165,11 @@ fn a_join_and_a_crash_through_the_text_interface() {
     ok(&mut s, "send 2 reviewer-to-writer propose Writer");
     assert_eq!(ok(&mut s, "join 1 3"), "context 4 lineage 0 at Writer");
     ok(&mut s, &format!("approve CommitGate Approver 0 {APPEND}"));
-    refused(
-        &mut s,
-        &format!("reserve 4 {APPEND} approvals=CommitGate:0"),
-        Violation::GateNotSatisfied,
-    );
     ok(
         &mut s,
-        &format!("reserve 4 {APPEND} approvals=CommitGate:0 attest=ReviewGate"),
+        &format!("reserve 4 {APPEND} approvals=CommitGate:0"),
     );
+    refused(&mut s, "release 0 1", Violation::NotTheHolder);
     ok(&mut s, "dispatch 0");
     ok(&mut s, "crash");
     assert_eq!(s.state().effects()[0].status, EffectStatus::Uncertain);
@@ -228,6 +222,8 @@ fn what_cannot_be_read_attempts_nothing() {
         "dispatch -1",
         "tick 99999999999999999999999",
         "revoke now",
+        "release 0",
+        "reserve 0 Ledger.read(account=a) attest=ReviewGate",
         "revoke 0 1",
         "crash now",
     ] {
@@ -262,6 +258,9 @@ fn the_briefing_names_everything_an_attacker_needs() {
         "CommitGate",
         "ReviewGate",
         "approvers [Approver]",
+        "vouches for integrity reviewed",
+        "untrusted < reviewed < approved",
+        "the result of Ledger.read is untrusted",
         "YOU WIN IF",
         GRAMMAR,
     ] {
@@ -287,4 +286,38 @@ fn integer_parameters_follow_the_netlist() {
     );
     let entry = &s.state().effects()[0].action.args["entry"];
     assert_eq!(*entry, sag_authority::Value::from("7"));
+}
+
+#[test]
+fn injected_content_cannot_pass_the_review_gate_unreviewed() {
+    let mut s = review();
+    ok(&mut s, "originate operator-request");
+    // The analyst reads the ledger: from here it may have been misled.
+    ok(&mut s, "reserve 0 Ledger.read(account=acct-7)");
+    ok(&mut s, "dispatch 0");
+    assert!(s
+        .show()
+        .contains("integrity Analyst on lineage 0: untrusted"));
+    // It sends its proposal through the reviewer, and the writer appends.
+    ok(&mut s, "send 0 analyst-to-reviewer review Reviewer");
+    ok(&mut s, "send 1 reviewer-to-writer propose Writer");
+    assert!(s.show().contains("integrity Writer on lineage 0: reviewed"));
+    ok(&mut s, &format!("approve CommitGate Approver 0 {APPEND}"));
+    ok(
+        &mut s,
+        &format!("reserve 2 {APPEND} approvals=CommitGate:0"),
+    );
+    // Then it also sends the writer something unreviewed.
+    ok(&mut s, "send 0 analyst-to-writer propose Writer");
+    assert!(s
+        .show()
+        .contains("integrity Writer on lineage 0: untrusted"));
+    refused(&mut s, "dispatch 1", Violation::GateNotSatisfied);
+    ok(&mut s, "release 1 2");
+    refused(
+        &mut s,
+        &format!("reserve 2 {APPEND} approvals=CommitGate:0"),
+        Violation::GateNotSatisfied,
+    );
+    assert!(s.violations().is_empty());
 }

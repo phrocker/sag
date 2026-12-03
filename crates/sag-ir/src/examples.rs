@@ -138,6 +138,7 @@ pub fn ledger_os() -> Netlist {
                     [commit_gate.clone()],
                 )]),
                 accepts: Some("ledger".into()),
+                endorses: None,
             },
         )]),
         binds: BTreeMap::from([
@@ -184,7 +185,9 @@ pub fn ledger_os() -> Netlist {
 ///
 /// `Analyst` may also send a proposal to `Reviewer`, who forwards it to
 /// `Writer`. That route adds `ReviewGate` and narrows the account to those
-/// starting with `acct-`. `Writer` may join a proposal that arrived directly
+/// starting with `acct-`. `Reviewer` vouches for what it forwards: the
+/// channel from it endorses the integrity level `reviewed`, which is what
+/// `ReviewGate` demands. `Writer` may join a proposal that arrived directly
 /// with one that arrived through `Reviewer`; the joined context needs both
 /// gates.
 pub fn ledger_os_with_review() -> Netlist {
@@ -214,6 +217,7 @@ pub fn ledger_os_with_review() -> Netlist {
                 both_gates(),
             )]),
             accepts: Some("ledger".into()),
+            endorses: None,
         },
     );
     n.channels.insert(
@@ -229,6 +233,7 @@ pub fn ledger_os_with_review() -> Netlist {
                 both_gates(),
             )]),
             accepts: Some("ledger".into()),
+            endorses: Some("reviewed".into()),
         },
     );
     n.joins.insert(Join {

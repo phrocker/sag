@@ -38,16 +38,32 @@
 //! uncertain effect keeps its approval spent: uncertainty is never treated
 //! as "did not happen".
 //!
+//! # Integrity
+//!
+//! A domain is what reads and can be misled: a principal on one request,
+//! or a long-lived principal across all of them. A request starts its
+//! entry domain at the highest integrity level. A domain falls to the
+//! level of what it takes in: the result of an operation that yields a
+//! level, or a message, which is as trusted as its sender unless the
+//! channel vouches for more. It never rises. A gate that demands a level
+//! is checked against the domain when an effect is reserved and again when
+//! it is sent. Nothing about a gate is taken on the caller's word.
+//!
+//! # Ending things
+//!
+//! Terminating a context ends every context derived from it. Revoking a
+//! root request ends all of its contexts. Only the context that reserved
+//! an effect may release it, until that context is no longer valid.
+//!
 //! # What this slice does not model yet
 //!
-//! - Gates that take no approval (an integrity level, say) are abstract:
-//!   the caller states that they hold. They become concrete with labels.
-//! - Labels, declassification and budgets (R4, R5) are not modeled.
+//! - Confidentiality, declassification and budgets (R4, and the rest of
+//!   R5) are not modeled.
 //! - Who is approving is taken as given. Establishing it is the job of
 //!   the signed artifact format and the runtime.
 //!
 //! Until then this crate supports claims about containment, escalation,
-//! attribution and approval integrity only.
+//! injection containment, approval integrity and attribution only.
 //!
 //! `no_std + alloc`. No networking, WASM, database or credential code.
 
@@ -61,6 +77,6 @@ mod state;
 
 pub use accept::{accept, Candidate, Reject};
 pub use state::{
-    step, Approval, ApprovalId, ApprovalUse, Context, ContextId, Effect, EffectId, EffectStatus,
-    Event, LineageId, Outcome, Stamp, State, Via, Violation,
+    step, Approval, ApprovalId, ApprovalUse, Context, ContextId, Domain, Effect, EffectId,
+    EffectStatus, Event, LineageId, Outcome, Stamp, State, Via, Violation,
 };

@@ -14,15 +14,15 @@ use alloc::format;
 use alloc::string::String;
 
 use sag_authority::GateId;
-use sag_ir::GatePredicate;
+use sag_ir::{GatePredicate, Instance};
 
-use crate::state::{ApprovalUse, Context, ContextId, EffectStatus, State, Via};
+use crate::state::{ApprovalUse, Context, ContextId, Domain, Effect, EffectStatus, State, Via};
 
 /// A property that does not hold, and where.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Broken {
-    /// Which property: `"G1"`, `"G2"`, `"G5"`, `"G6"`, `"non-expansion"`
-    /// or `"lifecycle"`.
+    /// Which property: `"G1"`, `"G2"`, `"G3"`, `"G5"`, `"G6"`,
+    /// `"non-expansion"` or `"lifecycle"`.
     pub property: &'static str,
     /// What was found.
     pub detail: String,
@@ -39,7 +39,8 @@ pub fn check(state: &State) -> Result<(), Broken> {
     containment(state)?;
     no_escalation(state)?;
     lifecycle(state)?;
-    approval_integrity(state)
+    approval_integrity(state)?;
+    injection_containment(state)
 }
 
 /// Every context reachable by following `parents` from `id`, including it.
@@ -311,6 +312,20 @@ pub fn lifecycle(state: &State) -> Result<(), Broken> {
                 format!("effect {i} was dispatched after its request was revoked"),
             );
         }
+        for ancestor in ancestry(state, e.context) {
+            if state
+                .terminated()
+                .get(&ancestor)
+                .is_some_and(|at| stamp.sequence >= *at)
+            {
+                return broken(
+                    "lifecycle",
+                    format!(
+                        "effect {i} was dispatched after {ancestor:?} on its path was terminated"
+                    ),
+                );
+            }
+        }
     }
     Ok(())
 }
@@ -323,8 +338,8 @@ pub fn lifecycle(state: &State) -> Result<(), Broken> {
 /// was unexpired when the effect was sent; and is spent on that effect
 /// alone. No approval is held by two effects.
 ///
-/// A gate that takes no approval must have been attested. That part stays
-/// abstract until labels are modeled.
+/// The integrity conditions of a gate are the business of
+/// [`injection_containment`].
 pub fn approval_integrity(state: &State) -> Result<(), Broken> {
     let netlist = state.netlist().netlist();
     let mut holders = alloc::collections::BTreeMap::new();
@@ -368,36 +383,11 @@ pub fn approval_integrity(state: &State) -> Result<(), Broken> {
         let (Some(stamp), Some(c)) = (e.dispatched, state.context(e.context)) else {
             continue;
         };
-        // Every gate attached anywhere on the way to this effect: by the
-        // origin's grant, by the principal's capability, and by the bound
-        // of each context on its path.
-        let mut required: BTreeSet<GateId> = BTreeSet::new();
-        for ancestor in ancestry(state, e.context) {
-            if let Some(gates) = state
-                .context(ancestor)
-                .and_then(|a| a.bound.gates_for(&e.action))
-            {
-                required.extend(gates.iter().cloned());
-            }
-        }
-        if let Some(gates) = state
-            .netlist()
-            .grant(&c.origin)
-            .and_then(|grant| grant.gates_for(&e.action))
-        {
-            required.extend(gates.iter().cloned());
-        }
-        if let Some(gates) = state.netlist().invoke(&e.principal).gates_for(&e.action) {
-            required.extend(gates.iter().cloned());
-        }
-        for g in &required {
+        for g in &required_gates(state, e, c) {
             let Some(gate) = netlist.gates.get(g) else {
                 return broken("G5", format!("effect {i} needs undeclared gate {g:?}"));
             };
             if !gate.uses_approval() {
-                if !e.attested.contains(g) {
-                    return broken("G5", format!("effect {i} was sent without {g:?}"));
-                }
                 continue;
             }
             let Some(a) = e.approvals.get(g).and_then(|id| state.approvals().get(id)) else {
@@ -437,6 +427,153 @@ pub fn approval_integrity(state: &State) -> Result<(), Broken> {
                 return broken("G5", format!("effect {i}: the approval at {g:?} {fault}"));
             }
         }
+    }
+    Ok(())
+}
+
+/// Every gate attached anywhere on the way to an effect: by the origin's
+/// grant, by the principal's capability, and by the bound of each context
+/// on its path.
+fn required_gates(state: &State, e: &Effect, c: &Context) -> BTreeSet<GateId> {
+    let mut required: BTreeSet<GateId> = BTreeSet::new();
+    for ancestor in ancestry(state, e.context) {
+        if let Some(gates) = state
+            .context(ancestor)
+            .and_then(|a| a.bound.gates_for(&e.action))
+        {
+            required.extend(gates.iter().cloned());
+        }
+    }
+    if let Some(gates) = state
+        .netlist()
+        .grant(&c.origin)
+        .and_then(|grant| grant.gates_for(&e.action))
+    {
+        required.extend(gates.iter().cloned());
+    }
+    if let Some(gates) = state.netlist().invoke(&e.principal).gates_for(&e.action) {
+        required.extend(gates.iter().cloned());
+    }
+    required
+}
+
+/// G3, injection containment: no effect behind a gate that demands an
+/// integrity level was sent by a domain below that level.
+///
+/// A domain is what reads and can be misled: a principal on one request,
+/// or a long-lived principal across all of them. It starts at the top
+/// level when a request originates at it. It falls to the level of
+/// whatever it takes in: the result of an operation that yields a level,
+/// or a message, which is as trusted as its sender unless the channel
+/// vouches for more. It never rises.
+///
+/// This check does not read the levels the model keeps. It replays the
+/// record (contexts and dispatches, in the order their stamps fix) under
+/// the rules above, checks each gated dispatch against the replay, and
+/// then requires the model's own levels to agree with it.
+pub fn injection_containment(state: &State) -> Result<(), Broken> {
+    let netlist = state.netlist().netlist();
+    let top = netlist.labels.integrity.len().saturating_sub(1);
+    let rank = |label: &str| netlist.labels.integrity.iter().position(|l| l == label);
+    let domain_of = |c: &Context| -> Domain {
+        let long_lived = netlist
+            .principals
+            .get(&c.principal)
+            .is_some_and(|p| p.instance == Instance::LongLived);
+        (
+            c.principal.clone(),
+            if long_lived { None } else { Some(c.root) },
+        )
+    };
+
+    // (how many dispatches came before, contexts before the dispatch, id)
+    enum Step<'a> {
+        Born(&'a Context),
+        Sent(usize, &'a Effect),
+    }
+    let mut steps: alloc::vec::Vec<((u64, u8, u64), Step)> = alloc::vec::Vec::new();
+    for c in state.contexts().values() {
+        steps.push(((c.born, 0, c.id.0), Step::Born(c)));
+    }
+    for (i, e) in state.effects().iter().enumerate() {
+        if let Some(stamp) = e.dispatched {
+            steps.push(((stamp.sequence, 1, 0), Step::Sent(i, e)));
+        }
+    }
+    steps.sort_by_key(|(key, _)| *key);
+
+    let mut levels: alloc::collections::BTreeMap<Domain, usize> =
+        alloc::collections::BTreeMap::new();
+    let lower =
+        |levels: &mut alloc::collections::BTreeMap<Domain, usize>, domain: Domain, level: usize| {
+            let held = levels.entry(domain).or_insert(level);
+            if level < *held {
+                *held = level;
+            }
+        };
+    for (_, step) in &steps {
+        match step {
+            Step::Born(c) => match &c.via {
+                Via::Origin => lower(&mut levels, domain_of(c), top),
+                Via::Channel(channel) => {
+                    let sender = c
+                        .parents
+                        .first()
+                        .and_then(|p| state.context(*p))
+                        .and_then(|p| levels.get(&domain_of(p)).copied())
+                        .unwrap_or(0);
+                    let vouched = netlist
+                        .channels
+                        .get(channel)
+                        .and_then(|ch| ch.endorses.as_deref())
+                        .and_then(rank)
+                        .unwrap_or(0);
+                    lower(&mut levels, domain_of(c), sender.max(vouched));
+                }
+                Via::Attenuation | Via::Join => {}
+            },
+            Step::Sent(i, e) => {
+                let Some(c) = state.context(e.context) else {
+                    continue;
+                };
+                let held = levels.get(&domain_of(c)).copied().unwrap_or(0);
+                for g in &required_gates(state, e, c) {
+                    let Some(gate) = netlist.gates.get(g) else {
+                        continue;
+                    };
+                    for predicate in &gate.requires {
+                        let GatePredicate::IntegrityAtLeast(label) = predicate else {
+                            continue;
+                        };
+                        if !rank(label).is_some_and(|needed| held >= needed) {
+                            return broken(
+                                "G3",
+                                format!(
+                                    "effect {i} passed {g:?}, which demands {label}, from a domain at level {held}"
+                                ),
+                            );
+                        }
+                    }
+                }
+                let yields = netlist
+                    .resources
+                    .get(&e.action.resource)
+                    .and_then(|r| r.operations.get(&e.action.operation))
+                    .and_then(|op| op.yields_integrity.as_deref());
+                if let Some(label) = yields {
+                    lower(&mut levels, domain_of(c), rank(label).unwrap_or(0));
+                }
+            }
+        }
+    }
+    if &levels != state.integrity() {
+        return broken(
+            "G3",
+            format!(
+                "the integrity levels on record {:?} are not what the history gives {levels:?}",
+                state.integrity()
+            ),
+        );
     }
     Ok(())
 }

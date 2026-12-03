@@ -6,7 +6,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use sag_authority::{Action, Authority, GateId};
-use sag_ir::{ChannelId, GatePredicate, OriginId, PrincipalId, ValidNetlist};
+use sag_ir::{ChannelId, Gate, GatePredicate, Instance, OriginId, PrincipalId, ValidNetlist};
 
 use crate::accept::{accept, Candidate, Reject};
 
@@ -55,7 +55,16 @@ pub struct Context {
     pub epoch: u64,
     /// The runtime incarnation it was created in.
     pub incarnation: u64,
+    /// How many effects had been dispatched when it was created. With the
+    /// dispatch stamps this fixes the order of everything on record.
+    pub born: u64,
 }
+
+/// A domain: the thing that reads, remembers and can be misled. For a
+/// principal that runs a fresh instance per request it is that principal
+/// on one root request. For a long-lived principal it is the principal
+/// itself, across every request, and what it has read sticks.
+pub type Domain = (PrincipalId, Option<LineageId>);
 
 /// Names an effect. Assigned by the model in order of reservation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -134,9 +143,6 @@ pub struct Effect {
     pub gates: BTreeSet<GateId>,
     /// The approval that satisfied each gate that takes one.
     pub approvals: BTreeMap<GateId, ApprovalId>,
-    /// The gates that take no approval, which the caller claimed hold.
-    /// These stay abstract until labels are modeled.
-    pub attested: BTreeSet<GateId>,
     /// Where it is in its lifecycle.
     pub status: EffectStatus,
     /// When it was dispatched, if it was.
@@ -243,13 +249,18 @@ pub enum Event {
         action: Action,
         /// The approval offered for each gate that takes one.
         approvals: BTreeMap<GateId, ApprovalId>,
-        /// The gates that take no approval, which the caller claims hold.
-        attested: BTreeSet<GateId>,
     },
     /// Send a reserved effect to its resource, spending its approvals.
     Dispatch(EffectId),
-    /// Give up a reserved effect, returning its approvals.
-    Release(EffectId),
+    /// Give up a reserved effect, returning its approvals. Only the
+    /// context that reserved it may, while that context is valid. Once the
+    /// context is no longer valid anyone may: the runtime clears up.
+    Release {
+        /// The effect.
+        effect: EffectId,
+        /// The context asking.
+        context: ContextId,
+    },
     /// The resource reports on a dispatched effect.
     Complete {
         /// The effect.
@@ -275,7 +286,7 @@ pub enum Event {
     /// Restart the runtime, invalidating every existing context. Effects
     /// in flight become uncertain; effects not yet sent are cancelled.
     Crash,
-    /// End a context.
+    /// End a context and every context derived from it.
     Terminate(ContextId),
 }
 
@@ -336,6 +347,9 @@ pub enum Violation {
     WrongEffectState,
     /// A reconciliation must settle the effect, not leave it uncertain.
     StillUncertain,
+    /// Only the context that reserved an effect may release it while that
+    /// context is valid.
+    NotTheHolder,
     /// A counter or the clock would overflow.
     Overflow,
 }
@@ -345,7 +359,8 @@ pub enum Violation {
 pub struct State {
     netlist: ValidNetlist,
     contexts: BTreeMap<ContextId, Context>,
-    terminated: BTreeSet<ContextId>,
+    terminated: BTreeMap<ContextId, u64>,
+    integrity: BTreeMap<Domain, usize>,
     effects: Vec<Effect>,
     revoked: BTreeMap<LineageId, u64>,
     dispatches: u64,
@@ -364,7 +379,8 @@ impl State {
         State {
             netlist,
             contexts: BTreeMap::new(),
-            terminated: BTreeSet::new(),
+            terminated: BTreeMap::new(),
+            integrity: BTreeMap::new(),
             effects: Vec::new(),
             revoked: BTreeMap::new(),
             dispatches: 0,
@@ -455,13 +471,85 @@ impl State {
         self.clock
     }
 
-    /// Whether a context may still be used: it exists, has not been
-    /// terminated, has not expired, its root request has not been revoked,
-    /// and it was created in the current revocation epoch and runtime
-    /// incarnation.
+    /// The contexts that have been terminated, each with the number of
+    /// effects that had been dispatched when it was.
+    pub fn terminated(&self) -> &BTreeMap<ContextId, u64> {
+        &self.terminated
+    }
+
+    /// The domain a context executes in.
+    pub fn domain(&self, context: &Context) -> Domain {
+        let long_lived = self
+            .netlist
+            .netlist()
+            .principals
+            .get(&context.principal)
+            .is_some_and(|p| p.instance == Instance::LongLived);
+        let lineage = if long_lived { None } else { Some(context.root) };
+        (context.principal.clone(), lineage)
+    }
+
+    /// The integrity level of every domain that exists, as a position in
+    /// the netlist's integrity order, lowest first.
+    pub fn integrity(&self) -> &BTreeMap<Domain, usize> {
+        &self.integrity
+    }
+
+    /// The integrity level of the domain a context executes in. A domain
+    /// nothing is known about is at the lowest level.
+    pub fn integrity_of(&self, context: &Context) -> usize {
+        self.integrity
+            .get(&self.domain(context))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Lowers a domain to `level` if it is above it. A domain seen for the
+    /// first time starts at `level`. Integrity never rises here.
+    fn lower(&mut self, domain: Domain, level: usize) {
+        self.integrity
+            .entry(domain)
+            .and_modify(|held| *held = (*held).min(level))
+            .or_insert(level);
+    }
+
+    /// Whether every integrity condition of `gate` holds for `context`.
+    fn integrity_holds(&self, context: &Context, gate: &Gate) -> bool {
+        let held = self.integrity_of(context);
+        gate.requires.iter().all(|predicate| match predicate {
+            GatePredicate::IntegrityAtLeast(label) => self
+                .netlist
+                .integrity_rank(label)
+                .is_some_and(|needed| held >= needed),
+            GatePredicate::ApprovalBoundToAction | GatePredicate::ApprovalRenderedTrusted => true,
+        })
+    }
+
+    /// Whether `id` or any context it was derived from has been terminated.
+    fn ended(&self, id: ContextId) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut todo = vec![id];
+        while let Some(next) = todo.pop() {
+            if !seen.insert(next) {
+                continue;
+            }
+            if self.terminated.contains_key(&next) {
+                return true;
+            }
+            if let Some(c) = self.contexts.get(&next) {
+                todo.extend(c.parents.iter().copied());
+            }
+        }
+        false
+    }
+
+    /// Whether a context may still be used: it exists, neither it nor any
+    /// context it was derived from has been terminated, it has not expired,
+    /// its root request has not been revoked, and it was created in the
+    /// current revocation epoch and runtime incarnation.
     pub fn is_valid(&self, id: ContextId) -> bool {
         self.contexts.get(&id).is_some_and(|c| {
-            !self.terminated.contains(&id)
+            !self.ended(id)
                 && !self.revoked.contains_key(&c.root)
                 && self.clock <= c.expiry
                 && c.epoch == self.epoch
@@ -520,7 +608,15 @@ impl State {
                     expiry,
                     epoch: self.epoch,
                     incarnation: self.incarnation,
+                    born: self.dispatches,
                 });
+                // A request from an authenticated origin starts at the top:
+                // nothing has been read yet. A long-lived entry principal
+                // keeps whatever lower level it already has.
+                let arrived = self.contexts.get(&id).map(|c| self.domain(c));
+                if let Some(domain) = arrived {
+                    self.lower(domain, self.top());
+                }
             }
 
             Event::Continue {
@@ -548,6 +644,17 @@ impl State {
                     expiry: expiry.unwrap_or(predecessor.expiry),
                 };
                 accept(&self.netlist, predecessor, &candidate).map_err(Violation::Rejected)?;
+                // What arrives is as trusted as its sender, or as the
+                // channel vouches for if that is higher.
+                let vouched = self
+                    .netlist
+                    .netlist()
+                    .channels
+                    .get(&channel)
+                    .and_then(|c| c.endorses.as_deref())
+                    .and_then(|label| self.netlist.integrity_rank(label))
+                    .unwrap_or(0);
+                let arriving = self.integrity_of(predecessor).max(vouched);
                 let (root, origin) = (predecessor.root, predecessor.origin.clone());
                 let id = self.fresh_context()?;
                 self.insert(Context {
@@ -561,7 +668,14 @@ impl State {
                     expiry: candidate.expiry,
                     epoch: self.epoch,
                     incarnation: self.incarnation,
+                    born: self.dispatches,
                 });
+                // Taking the message in lowers the receiving domain to its
+                // level. It never raises it.
+                let arrived = self.contexts.get(&id).map(|c| self.domain(c));
+                if let Some(domain) = arrived {
+                    self.lower(domain, arriving);
+                }
             }
 
             Event::Attenuate { context, bound } => {
@@ -587,6 +701,7 @@ impl State {
                     expiry,
                     epoch: self.epoch,
                     incarnation: self.incarnation,
+                    born: self.dispatches,
                 });
             }
 
@@ -652,6 +767,7 @@ impl State {
                     expiry,
                     epoch: self.epoch,
                     incarnation: self.incarnation,
+                    born: self.dispatches,
                 });
             }
 
@@ -720,7 +836,6 @@ impl State {
                 context,
                 action,
                 approvals,
-                attested,
             } => {
                 let c = self.live(context)?;
                 let capabilities = self.netlist.invoke(&c.principal);
@@ -729,7 +844,6 @@ impl State {
                 if approvals.keys().any(|g| !gates.contains(g)) {
                     return Err(Violation::UnneededApproval);
                 }
-                let mut claimed = BTreeSet::new();
                 for g in &gates {
                     let declared = self
                         .netlist
@@ -737,14 +851,13 @@ impl State {
                         .gates
                         .get(g)
                         .ok_or(Violation::UnknownGate)?;
+                    if !self.integrity_holds(c, declared) {
+                        return Err(Violation::GateNotSatisfied);
+                    }
                     if !declared.uses_approval() {
                         if approvals.contains_key(g) {
                             return Err(Violation::UnneededApproval);
                         }
-                        if !attested.contains(g) {
-                            return Err(Violation::GateNotSatisfied);
-                        }
-                        claimed.insert(g.clone());
                         continue;
                     }
                     let offered = approvals.get(g).ok_or(Violation::GateNotSatisfied)?;
@@ -782,7 +895,6 @@ impl State {
                     action,
                     gates,
                     approvals,
-                    attested: claimed,
                     status: EffectStatus::Reserved,
                     dispatched: None,
                 });
@@ -793,7 +905,30 @@ impl State {
                 let effect = &self.effects[index];
                 // The context is checked again here: it may have expired or
                 // been revoked or terminated since the reservation.
-                self.live(effect.context)?;
+                let c = self.live(effect.context)?;
+                // So are the integrity conditions: the domain may have read
+                // something since.
+                for g in &effect.gates {
+                    let holds = self
+                        .netlist
+                        .netlist()
+                        .gates
+                        .get(g)
+                        .is_some_and(|declared| self.integrity_holds(c, declared));
+                    if !holds {
+                        return Err(Violation::GateNotSatisfied);
+                    }
+                }
+                // What the operation returns lowers the domain that asked.
+                let yields = self
+                    .netlist
+                    .netlist()
+                    .resources
+                    .get(&effect.action.resource)
+                    .and_then(|r| r.operations.get(&effect.action.operation))
+                    .and_then(|op| op.yields_integrity.as_deref())
+                    .map(|label| self.netlist.integrity_rank(label).unwrap_or(0));
+                let domain = self.domain(c);
                 for held in effect.approvals.values() {
                     let a = self.approvals.get(held).ok_or(Violation::UnknownApproval)?;
                     if self.clock > a.expiry {
@@ -817,10 +952,17 @@ impl State {
                 let effect = &mut self.effects[index];
                 effect.status = EffectStatus::Dispatched;
                 effect.dispatched = Some(stamp);
+                if let Some(level) = yields {
+                    self.lower(domain, level);
+                }
             }
 
-            Event::Release(id) => {
-                let index = self.effect_in(id, EffectStatus::Reserved)?;
+            Event::Release { effect, context } => {
+                let index = self.effect_in(effect, EffectStatus::Reserved)?;
+                let holder = self.effects[index].context;
+                if context != holder && self.is_valid(holder) {
+                    return Err(Violation::NotTheHolder);
+                }
                 self.free_approvals(index);
                 self.effects[index].status = EffectStatus::Cancelled;
             }
@@ -883,7 +1025,9 @@ impl State {
                 if !self.contexts.contains_key(&id) {
                     return Err(Violation::UnknownContext);
                 }
-                self.terminated.insert(id);
+                // The first termination stands, as for a revocation.
+                let dispatches = self.dispatches;
+                self.terminated.entry(id).or_insert(dispatches);
             }
         }
         Ok(())
@@ -891,6 +1035,16 @@ impl State {
 
     fn insert(&mut self, context: Context) {
         self.contexts.insert(context.id, context);
+    }
+
+    /// The highest integrity level the netlist declares.
+    fn top(&self) -> usize {
+        self.netlist
+            .netlist()
+            .labels
+            .integrity
+            .len()
+            .saturating_sub(1)
     }
 }
 
