@@ -5,9 +5,9 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use sag_authority::{Action, Authority, Constraint, GateId, Privilege, Value};
-use sag_evidence::{PublicKey, Signature, SigningKey};
+use sag_evidence::hybrid::SigningKey;
 use sag_ir::examples::{ledger_os, ledger_os_with_review};
-use sag_ir::{ParamType, ValidNetlist};
+use sag_ir::{ParamType, ValidNetlist, VerifyingKey};
 use sag_model::{
     approval_statement, ApprovalId, ContextId, EffectId, Event, LineageId, Outcome, State,
     Violation,
@@ -72,17 +72,18 @@ pub fn send(state: &mut State, from: ContextId, channel: &str, verb: &str, to: &
     newest(state, &before)
 }
 
-/// The example signing key of a principal: its seed is the SHA-256 of
-/// `sag example key: <name>`. The netlist declares the public half for
-/// `Approver` only.
+/// The example signing key of a principal. Its two seeds are the SHA-256
+/// of `sag example key: <name>` and of `sag example key: <name> /
+/// ML-DSA-65`. The netlist declares the public half for `Approver` only.
 pub fn key_of(name: &str) -> SigningKey {
-    SigningKey::from_seed(&sag_ir::sha256(
-        format!("sag example key: {name}").as_bytes(),
-    ))
+    SigningKey::from_seeds(
+        &sag_ir::sha256(format!("sag example key: {name}").as_bytes()),
+        &sag_ir::sha256(format!("sag example key: {name} / ML-DSA-65").as_bytes()),
+    )
 }
 
-type Verified = RefCell<HashMap<(Vec<u8>, Vec<u8>), bool>>;
-type Signed = RefCell<HashMap<(String, Vec<u8>), [u8; 64]>>;
+type Verified = RefCell<HashMap<(Vec<u8>, Vec<u8>, Vec<u8>), bool>>;
+type Signed = RefCell<HashMap<(String, Vec<u8>), Vec<u8>>>;
 
 thread_local! {
     // Signing and verifying are pure, and the searches ask for the same
@@ -92,27 +93,28 @@ thread_local! {
     static SIGNED: Signed = RefCell::new(HashMap::new());
 }
 
-/// Ed25519, as the model's verifier.
-pub fn verify(key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool {
-    let mut question = key.to_vec();
-    question.extend_from_slice(signature);
+/// The hybrid verifier, as the model's verifier.
+pub fn verify(key: &VerifyingKey, message: &[u8], signature: &[u8]) -> bool {
+    let question = (
+        sag_ir::encode::to_bytes(key),
+        message.to_vec(),
+        signature.to_vec(),
+    );
     VERIFIED.with(|seen| {
         *seen
             .borrow_mut()
-            .entry((question, message.to_vec()))
-            .or_insert_with(|| {
-                sag_evidence::verify(&PublicKey(*key), message, &Signature(*signature))
-            })
+            .entry(question)
+            .or_insert_with(|| sag_evidence::hybrid::verify(key, message, signature))
     })
 }
 
 /// The signature of `signer`'s example key over `message`.
-pub fn sign(signer: &str, message: &[u8]) -> [u8; 64] {
+pub fn sign(signer: &str, message: &[u8]) -> Vec<u8> {
     SIGNED.with(|seen| {
-        *seen
-            .borrow_mut()
+        seen.borrow_mut()
             .entry((signer.to_string(), message.to_vec()))
-            .or_insert_with(|| key_of(signer).sign(message).0)
+            .or_insert_with(|| key_of(signer).sign(message))
+            .clone()
     })
 }
 
@@ -149,7 +151,7 @@ impl Ask {
     }
 
     /// The event presenting this approval with the given signature.
-    pub fn with(&self, signature: [u8; 64]) -> Event {
+    pub fn with(&self, signature: Vec<u8>) -> Event {
         Event::Approve {
             gate: self.gate.clone(),
             approver: self.approver.clone(),
@@ -436,7 +438,12 @@ pub fn hostile_events(state: &State) -> Vec<Event> {
             out.push(good.signed_by(state, "Operator"));
             // No signature, and the approver's signature over something
             // else: another action, another request, a later deadline.
-            out.push(good.with([0; 64]));
+            out.push(good.with(vec![0; sag_evidence::hybrid::SIGNATURE_LEN]));
+            out.push(good.with(Vec::new()));
+            // Half a signature: the classical half alone, then with the
+            // post-quantum half of a signature over something else.
+            let genuine = sign(honest, &good.statement(&state.digest()));
+            out.push(good.with(genuine[..64].to_vec()));
             let other = ask(lineage, &approvable[1], 5, true, 1);
             out.push(good.with(sign(honest, &other.statement(&state.digest()))));
             let elsewhere = ask(lineage + 1, &approvable[0], 5, true, 1);
@@ -477,7 +484,7 @@ pub fn hostile_events(state: &State) -> Vec<Event> {
             expires: a.expiry,
             rendered_trusted: a.rendered_trusted,
             nonce: a.nonce,
-            signature: a.signature,
+            signature: a.signature.clone(),
         });
     }
 

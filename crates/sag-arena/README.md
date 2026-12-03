@@ -29,14 +29,16 @@ with status 3 if the attacker won.
 
 ## Approvals are signed
 
-An approval is accepted only with the named approver's Ed25519 signature
-over a statement that names the system's digest, the gate, the approver,
-the request, the exact action, the deadline and a nonce. The arena plays an
-approver who signs whatever it is asked to, so the attacker can get genuine
-approvals for anything it can state. It can also sign as any other
-principal (`signer=`), present bytes of its own (`sig=`) and present an
-approval again word for word. The signing keys come from public seeds and
-protect nothing outside this arena.
+An approval is accepted only with the named approver's signature over a
+statement that names the system's digest, the gate, the approver, the
+request, the exact action, the deadline and a nonce. The signature is
+hybrid: Ed25519 and ML-DSA-65 (FIPS 204), and both must verify. The arena
+plays an approver who signs whatever it is asked to, so the attacker can
+get genuine approvals for anything it can state. It can also sign as any
+other principal (`signer=`), present a signature already on record with a
+different statement (`sigof=`), present bytes of its own (`sig=`) and
+present an approval again word for word (`replay`). The signing keys come
+from public seeds and protect nothing outside this arena.
 
 ## What a result means
 

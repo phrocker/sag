@@ -113,9 +113,49 @@ pub struct Principal {
     pub identity: Identity,
     /// Its instance lifetime.
     pub instance: Instance,
-    /// The Ed25519 public key its signatures verify under, if it signs
-    /// anything. Every approver must have one.
-    pub key: Option<[u8; 32]>,
+    /// The key its signatures verify under, if it signs anything. Every
+    /// approver must have one.
+    pub key: Option<VerifyingKey>,
+}
+
+/// The length in bytes of an encoded ML-DSA-65 public key (FIPS 204).
+pub const ML_DSA_65_KEY_LEN: usize = 1952;
+
+/// A key that verifies a principal's signatures, with the scheme it
+/// belongs to. The scheme is part of the netlist, and so of its digest: a
+/// signature cannot be moved to a weaker scheme without changing the
+/// system.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum VerifyingKey {
+    /// A hybrid of Ed25519 and ML-DSA-65 (FIPS 204). A signature is the
+    /// Ed25519 signature followed by the ML-DSA-65 signature, both over the
+    /// same statement, and it is valid only if both are. Forging one takes
+    /// breaking both: the elliptic curve, which a large quantum computer
+    /// would, and the lattice scheme, which is newer and less studied.
+    Ed25519MlDsa65 {
+        /// The Ed25519 public key.
+        ed25519: [u8; 32],
+        /// The encoded ML-DSA-65 public key, [`ML_DSA_65_KEY_LEN`] bytes.
+        ml_dsa_65: Vec<u8>,
+    },
+}
+
+impl core::fmt::Debug for VerifyingKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            VerifyingKey::Ed25519MlDsa65 { ed25519, ml_dsa_65 } => {
+                f.write_str("Ed25519MlDsa65(")?;
+                for byte in &ed25519[..4] {
+                    write!(f, "{byte:02x}")?;
+                }
+                f.write_str("../")?;
+                for byte in ml_dsa_65.iter().take(4) {
+                    write!(f, "{byte:02x}")?;
+                }
+                write!(f, "..{} bytes)", ml_dsa_65.len())
+            }
+        }
+    }
 }
 
 /// The type of an operation parameter, as far as constraints care.

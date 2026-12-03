@@ -9,6 +9,7 @@ use sag_authority::{Action, Authority, GateId};
 use sag_ir::encode::Encoder;
 use sag_ir::{
     ChannelId, Digest, Gate, GatePredicate, Instance, OriginId, PrincipalId, ValidNetlist,
+    VerifyingKey,
 };
 
 use crate::accept::{accept, Candidate, Reject};
@@ -186,8 +187,9 @@ pub struct Approval {
     /// The number the approver chose to tell this statement from any other
     /// it has signed.
     pub nonce: u64,
-    /// The approver's signature over the statement.
-    pub signature: [u8; 64],
+    /// The approver's signature over the statement, in the form its key's
+    /// scheme defines.
+    pub signature: Vec<u8>,
     /// Whether it is still available.
     pub used: ApprovalUse,
 }
@@ -226,13 +228,14 @@ pub fn approval_statement(
     e.finish()
 }
 
-/// Checks a signature: public key, message, signature. Returns whether the
-/// signature is valid. `sag_evidence::verify` is the one to use; this
-/// crate holds no cryptography itself.
-pub type Verify = fn(&[u8; 32], &[u8], &[u8; 64]) -> bool;
+/// Checks a signature: key, message, signature. Returns whether the
+/// signature is valid by the rules of the key's scheme.
+/// `sag_evidence::hybrid::verify` is the one to use; this crate holds no
+/// cryptography itself.
+pub type Verify = fn(&VerifyingKey, &[u8], &[u8]) -> bool;
 
 /// A verifier that accepts nothing.
-fn verify_nothing(_: &[u8; 32], _: &[u8], _: &[u8; 64]) -> bool {
+fn verify_nothing(_: &VerifyingKey, _: &[u8], _: &[u8]) -> bool {
     false
 }
 
@@ -314,7 +317,7 @@ pub enum Event {
         /// The approver's number for this statement.
         nonce: u64,
         /// The signature over [`approval_statement`].
-        signature: [u8; 64],
+        signature: Vec<u8>,
     },
     /// Ask to perform an action. If admitted, the effect is reserved and
     /// takes hold of the approvals named; nothing is sent yet.
@@ -538,7 +541,7 @@ impl State {
 
     /// Whether `signature` is valid for `message` under `key`, by this
     /// state's verifier.
-    pub fn verifies(&self, key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool {
+    pub fn verifies(&self, key: &VerifyingKey, message: &[u8], signature: &[u8]) -> bool {
         (self.verify.0)(key, message, signature)
     }
 
@@ -925,7 +928,7 @@ impl State {
                     .netlist()
                     .principals
                     .get(&approver)
-                    .and_then(|p| p.key)
+                    .and_then(|p| p.key.as_ref())
                     .ok_or(Violation::BadSignature)?;
                 let statement = approval_statement(
                     &self.digest,
@@ -937,7 +940,7 @@ impl State {
                     rendered_trusted,
                     nonce,
                 );
-                if !(self.verify.0)(&key, &statement, &signature) {
+                if !(self.verify.0)(key, &statement, &signature) {
                     return Err(Violation::BadSignature);
                 }
                 // One signed statement is one approval, however many times

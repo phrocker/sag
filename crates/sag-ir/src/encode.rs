@@ -55,7 +55,7 @@ use sag_authority::{
 use crate::netlist::{
     Channel, ChannelId, Declassifier, DeclassifierId, DeclassifierKind, FlowTarget, Gate,
     GatePredicate, Identity, Instance, Invariant, Join, Labels, Netlist, Operation, Origin,
-    OriginId, ParamType, Principal, PrincipalId, Resource, Sink,
+    OriginId, ParamType, Principal, PrincipalId, Resource, Sink, VerifyingKey,
 };
 
 /// The bytes every encoded netlist starts with. They keep a netlist's
@@ -419,6 +419,18 @@ impl Encode for Instance {
     }
 }
 
+impl Encode for VerifyingKey {
+    fn encode_into(&self, e: &mut Encoder) {
+        match self {
+            VerifyingKey::Ed25519MlDsa65 { ed25519, ml_dsa_65 } => {
+                e.u8(0);
+                e.bytes(ed25519);
+                e.bytes(ml_dsa_65);
+            }
+        }
+    }
+}
+
 impl Encode for Principal {
     fn encode_into(&self, e: &mut Encoder) {
         let Principal {
@@ -428,7 +440,7 @@ impl Encode for Principal {
         } = self;
         identity.encode_into(e);
         instance.encode_into(e);
-        e.option(key.as_ref(), |e, key| e.bytes(key));
+        key.encode_into(e);
     }
 }
 

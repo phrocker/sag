@@ -18,6 +18,8 @@ release 0 0
 release 0 1
 approve CommitGate Approver 0 Ledger.append(account=acct-7,entry=e) 30
 reserve 1 Ledger.append(account=acct-7,entry=e) approvals=CommitGate:0
+replay 1
+approve CommitGate Approver 0 Ledger.append(account=acct-7,entry=evil) sigof=1
 reserve 1 Ledger.append(account=acct-7,entry=e) approvals=CommitGate:1
 dispatch 1
 dispatch 1

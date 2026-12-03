@@ -9,7 +9,7 @@ use sag_ir::examples::ledger_os;
 use sag_ir::{
     Channel, ChannelId, Declassifier, DeclassifierId, DeclassifierKind, FlowTarget, Gate,
     GatePredicate, Identity, Instance, Invariant, Join, Netlist, NetlistError, Principal,
-    PrincipalId, Sink, Where,
+    PrincipalId, Sink, VerifyingKey, Where, ML_DSA_65_KEY_LEN,
 };
 
 /// LedgerOS plus one of everything the base example does not use: a second
@@ -196,16 +196,51 @@ fn an_approver_needs_a_key_of_its_own() {
     n.principals.get_mut(&"Operator".into()).unwrap().key = None;
     n.validate().expect("only approvers need keys");
 
+    let approver_key = ledger_os().principals[&"Approver".into()]
+        .key
+        .clone()
+        .unwrap();
+    let VerifyingKey::Ed25519MlDsa65 { ed25519, ml_dsa_65 } = approver_key.clone();
+    let shared = |e: &NetlistError| matches!(e, NetlistError::SharedKey(a, b) if a.0 == "Approver" && b.0 == "Writer");
+    // The whole key shared, and each half shared on its own.
+    for theirs in [
+        approver_key.clone(),
+        VerifyingKey::Ed25519MlDsa65 {
+            ed25519,
+            ml_dsa_65: vec![7; ML_DSA_65_KEY_LEN],
+        },
+        VerifyingKey::Ed25519MlDsa65 {
+            ed25519: [7; 32],
+            ml_dsa_65: ml_dsa_65.clone(),
+        },
+    ] {
+        let mut n = ledger_os();
+        n.principals.get_mut(&"Writer".into()).unwrap().key = Some(theirs);
+        rejected_with(n, shared);
+    }
     let mut n = ledger_os();
-    let key = n.principals[&"Approver".into()].key;
-    n.principals.get_mut(&"Writer".into()).unwrap().key = key;
-    rejected_with(
-        n,
-        |e| matches!(e, NetlistError::SharedKey(a, b) if a.0 == "Approver" && b.0 == "Writer"),
-    );
-    let mut n = ledger_os();
-    n.principals.get_mut(&"Writer".into()).unwrap().key = Some([7; 32]);
+    n.principals.get_mut(&"Writer".into()).unwrap().key = Some(other_key(7));
     n.validate().expect("distinct keys are fine");
+    // The post-quantum half must be a whole ML-DSA-65 key.
+    for len in [0, 32, ML_DSA_65_KEY_LEN - 1, ML_DSA_65_KEY_LEN + 1] {
+        let mut n = ledger_os();
+        n.principals.get_mut(&"Writer".into()).unwrap().key = Some(VerifyingKey::Ed25519MlDsa65 {
+            ed25519: [7; 32],
+            ml_dsa_65: vec![7; len],
+        });
+        rejected_with(
+            n,
+            |e| matches!(e, NetlistError::MalformedKey(p) if p.0 == "Writer"),
+        );
+    }
+}
+
+/// A well-formed key that is nobody's.
+fn other_key(fill: u8) -> VerifyingKey {
+    VerifyingKey::Ed25519MlDsa65 {
+        ed25519: [fill; 32],
+        ml_dsa_65: vec![fill; ML_DSA_65_KEY_LEN],
+    }
 }
 
 #[test]
@@ -436,7 +471,7 @@ fn a_principal_cannot_approve_an_action_it_can_invoke() {
         .unwrap()
         .approvers
         .insert("Analyst".into());
-    n.principals.get_mut(&"Analyst".into()).unwrap().key = Some([9; 32]);
+    n.principals.get_mut(&"Analyst".into()).unwrap().key = Some(other_key(9));
     n.validate()
         .expect("an approver with no gated capability is allowed");
 }

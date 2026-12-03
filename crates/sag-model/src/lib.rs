@@ -44,11 +44,16 @@
 //! signature verifies, under the key the netlist declares for the named
 //! approver, over a statement that names the netlist's digest, the gate,
 //! the approver, the root request, the exact action, the deadline and a
-//! nonce. A statement presented twice is one approval. The model holds no
-//! cryptography: the verifier is passed in ([`State::with_verifier`]), and
-//! a state made without one accepts no approval at all. What remains
-//! assumed is that the approver's key is held only by the approver and
-//! that the verifier is sound.
+//! nonce. A statement presented twice is one approval.
+//!
+//! The key carries its scheme. The one scheme today is a hybrid of Ed25519
+//! and ML-DSA-65 (FIPS 204), where both signatures must verify, so that a
+//! forger has to break both the elliptic curve and the lattice scheme.
+//!
+//! The model holds no cryptography: the verifier is passed in
+//! ([`State::with_verifier`]), and a state made without one accepts no
+//! approval at all. What remains assumed is that the approver's key is
+//! held only by the approver and that the verifier is sound.
 //!
 //! # Integrity
 //!
