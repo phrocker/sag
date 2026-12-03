@@ -599,7 +599,7 @@ fn the_statement_names_every_field_and_starts_with_its_own_domain() {
     // verifying. It must only ever change on purpose.
     assert_eq!(
         sag_ir::Digest::of(statement).to_string(),
-        "dd76f1293ead4181ca4c235b0c0ee4373e82984ad0209e9784079849f080d3f7"
+        "9a692486e3184f510636c086d3f1dd104b0c4ad5702c6fed4e57b1782f90cee1"
     );
 }
 

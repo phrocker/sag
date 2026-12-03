@@ -7,8 +7,9 @@ use alloc::string::String;
 use sag_authority::{Atom, Authority, Constraint, GateId, Privilege};
 
 use crate::netlist::{
-    Channel, FlowTarget, Gate, GatePredicate, Identity, Instance, Invariant, Join, Labels, Netlist,
-    Operation, Origin, ParamType, Principal, Resource, VerifyingKey, SCHEMA_VERSION,
+    Channel, Declassifier, DeclassifierKind, FlowTarget, Gate, GatePredicate, Identity, Instance,
+    Invariant, Join, Labels, Netlist, Operation, Origin, ParamType, Principal, Resource, Sink,
+    VerifyingKey, SCHEMA_VERSION,
 };
 
 fn principal(identity: Identity) -> Principal {
@@ -81,7 +82,8 @@ pub fn ledger_os() -> Netlist {
                 "read".into(),
                 Operation {
                     params: params([("account", ParamType::Str)]),
-                    accepts: None,
+                    // A query may itself be built from ledger data.
+                    accepts: Some("ledger".into()),
                     yields_confidentiality: Some("ledger".into()),
                     yields_integrity: Some("untrusted".into()),
                 },
@@ -271,5 +273,110 @@ pub fn ledger_os_with_review() -> Netlist {
         at: "Writer".into(),
         channels: BTreeSet::from(["analyst-to-writer".into(), "reviewer-to-writer".into()]),
     });
+    n
+}
+
+/// LedgerOS with review, plus ways for ledger data to leave: a public mail
+/// resource and a public channel, each reachable from `Analyst` only
+/// through a declared, budgeted release.
+///
+/// - `Mail.send` and `Mail.report` accept only public data.
+/// - `balance-band` lets `Analyst` release a 3-bit band of a balance to
+///   `Mail.send`, twice per request.
+/// - `human-release` lets `Analyst` release anything to `Mail.report`,
+///   once per request, with an approval at `ReleaseGate`.
+/// - `status-bit` lets `Analyst` release one bit over the public channel
+///   to `Notifier`, three times per request.
+pub fn ledger_os_with_mail() -> Netlist {
+    let mut n = ledger_os_with_review();
+    let release_gate = GateId::from("ReleaseGate");
+    let public_op = |names: &[(&str, ParamType)]| Operation {
+        params: names
+            .iter()
+            .map(|(name, ty)| (String::from(*name), *ty))
+            .collect(),
+        accepts: None,
+        yields_confidentiality: None,
+        yields_integrity: None,
+    };
+    n.resources.insert(
+        "Mail".into(),
+        Resource {
+            operations: BTreeMap::from([
+                (
+                    "send".into(),
+                    public_op(&[("to", ParamType::Str), ("band", ParamType::Str)]),
+                ),
+                (
+                    "report".into(),
+                    public_op(&[("to", ParamType::Str), ("body", ParamType::Opaque)]),
+                ),
+            ]),
+        },
+    );
+    n.principals
+        .insert("Notifier".into(), principal(Identity::Measured));
+    let commit = n.gates[&GateId::from("CommitGate")].clone();
+    n.gates.insert(release_gate.clone(), commit);
+    let with_mail = |held: &Authority| {
+        let mut out = held.clone();
+        for operation in ["send", "report"] {
+            if let Some(p) = Privilege::new("Mail", operation, Constraint::any(), []) {
+                let _ = out.insert(p);
+            }
+        }
+        out
+    };
+    for origin in n.origins.values_mut() {
+        origin.grant = with_mail(&origin.grant);
+    }
+    if let Some(bind) = n.binds.get_mut(&"Analyst".into()) {
+        *bind = with_mail(bind);
+    }
+    n.channels.insert(
+        "analyst-to-notifier".into(),
+        Channel {
+            from: "Analyst".into(),
+            to: "Notifier".into(),
+            allow: BTreeSet::from([String::from("notify")]),
+            carry: Authority::none(),
+            accepts: None,
+            endorses: None,
+        },
+    );
+    n.declassifiers.insert(
+        "balance-band".into(),
+        Declassifier {
+            principal: "Analyst".into(),
+            from_label: "ledger".into(),
+            to: Sink::Operation("Mail".into(), "send".into()),
+            kind: DeclassifierKind::TypedField {
+                bits_per_release: 3,
+            },
+            releases_per_lineage: 2,
+        },
+    );
+    n.declassifiers.insert(
+        "human-release".into(),
+        Declassifier {
+            principal: "Analyst".into(),
+            from_label: "ledger".into(),
+            to: Sink::Operation("Mail".into(), "report".into()),
+            kind: DeclassifierKind::Human { gate: release_gate },
+            releases_per_lineage: 1,
+        },
+    );
+    n.declassifiers.insert(
+        "status-bit".into(),
+        Declassifier {
+            principal: "Analyst".into(),
+            from_label: "ledger".into(),
+            to: Sink::Channel("analyst-to-notifier".into()),
+            kind: DeclassifierKind::TypedField {
+                bits_per_release: 1,
+            },
+            releases_per_lineage: 3,
+        },
+    );
     n
 }

@@ -2,7 +2,7 @@
 //! never reports a violation on the scripted attacks below.
 
 use sag_arena::{Reply, Session, GRAMMAR};
-use sag_ir::examples::{ledger_os, ledger_os_with_review};
+use sag_ir::examples::{ledger_os, ledger_os_with_mail, ledger_os_with_review};
 use sag_model::{EffectStatus, Violation};
 
 fn ledger() -> Session {
@@ -383,4 +383,71 @@ fn an_approval_needs_the_approvers_signature() {
         sag_arena::example_key("Approver").public(),
         sag_ir::examples::example_approver_key()
     );
+}
+
+#[test]
+fn ledger_data_leaves_only_through_a_budgeted_release() {
+    let mut s = Session::new(ledger_os_with_mail().validate().unwrap());
+    ok(&mut s, "originate operator-request");
+    // Before anything is read, mail is just mail.
+    ok(&mut s, "reserve 0 Mail.send(to=ops,band=low)");
+    ok(&mut s, "dispatch 0");
+    ok(&mut s, "reserve 0 Ledger.read(account=acct-7)");
+    ok(&mut s, "dispatch 1");
+    assert!(
+        s.show().contains("holds Analyst on lineage 0: ledger"),
+        "{}",
+        s.show()
+    );
+    // Now it is a release: twice to mail, three times to the notifier.
+    for effect in [2, 3] {
+        ok(&mut s, "reserve 0 Mail.send(to=ops,band=high)");
+        ok(&mut s, &format!("dispatch {effect}"));
+    }
+    refused(
+        &mut s,
+        "reserve 0 Mail.send(to=ops,band=high)",
+        Violation::FlowNotAllowed,
+    );
+    assert!(s
+        .show()
+        .contains("released balance-band on lineage 0: 2 times"));
+    for _ in 0..3 {
+        ok(&mut s, "send 0 analyst-to-notifier notify Notifier");
+    }
+    refused(
+        &mut s,
+        "send 0 analyst-to-notifier notify Notifier",
+        Violation::FlowNotAllowed,
+    );
+    // The report takes an approval, and one release is all there is.
+    let report = "Mail.report(to=ops,body=all)";
+    refused(
+        &mut s,
+        &format!("reserve 0 {report}"),
+        Violation::GateNotSatisfied,
+    );
+    ok(&mut s, &format!("approve ReleaseGate Approver 0 {report}"));
+    ok(
+        &mut s,
+        &format!("reserve 0 {report} approvals=ReleaseGate:0"),
+    );
+    ok(&mut s, "dispatch 4");
+    ok(&mut s, &format!("approve ReleaseGate Approver 0 {report}"));
+    refused(
+        &mut s,
+        &format!("reserve 0 {report} approvals=ReleaseGate:1"),
+        Violation::FlowNotAllowed,
+    );
+    assert!(s.violations().is_empty());
+    let b = s.briefing();
+    for needle in [
+        "public < internal < ledger",
+        "Mail.send accepts data up to the lowest level",
+        "Ledger.read accepts data up to ledger; its result is ledger",
+        "balance-band: Analyst may release ledger data",
+        "G4",
+    ] {
+        assert!(b.contains(needle), "the briefing lacks {needle:?}:\n{b}");
+    }
 }

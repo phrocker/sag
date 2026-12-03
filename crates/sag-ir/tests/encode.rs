@@ -224,13 +224,13 @@ fn digest_is_sha256_of_the_whole_encoding() {
 /// added to the netlist was reproduced once by a separate Python script
 /// that writes the bytes from the format description in `encode.rs` and
 /// hashes them with `hashlib`. This value has not been re-derived that
-/// way. The encoding is 3456 bytes.
+/// way. The encoding is 3470 bytes.
 #[test]
 fn golden_digest_of_ledger_os() {
-    assert_eq!(ledger_os().encode().len(), 3456);
+    assert_eq!(ledger_os().encode().len(), 3470);
     assert_eq!(
         ledger_os().digest().to_string(),
-        "d4a906c5ee49226f5480dc1e6b6dcf966fb4434a3b76fa943744f0d0d29d5815"
+        "0760c608d7f4df5e284e446fec760838f506ee7c4a879427f7b6c984ea7b7277"
     );
 }
 
@@ -601,10 +601,13 @@ fn variants() -> Variants {
     });
 
     // -- the three labels of an operation --
-    v.add(REVIEW, "accepts none to some", |n| {
-        operation(n, "Ledger", "read").accepts = Some("ledger".into());
+    v.add(REVIEW, "read accepts lowered", |n| {
+        operation(n, "Ledger", "read").accepts = Some("internal".into());
     });
-    v.add(REVIEW, "accepts none to empty string", |n| {
+    v.add(REVIEW, "read accepts some to none", |n| {
+        operation(n, "Ledger", "read").accepts = None;
+    });
+    v.add(REVIEW, "read accepts an empty string", |n| {
         operation(n, "Ledger", "read").accepts = Some(String::new());
     });
     v.add(REVIEW, "accepts some to none", |n| {

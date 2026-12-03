@@ -46,6 +46,10 @@ struct Tally {
     states: u64,
     /// Dispatches of an effect behind ReviewGate.
     sent_past_review: u64,
+    /// Accepted events that spent a declassifier's budget.
+    releases: u64,
+    /// Events refused because a flow was not allowed.
+    flows_refused: u64,
     accepted: BTreeMap<&'static str, u64>,
     refused: BTreeMap<&'static str, u64>,
 }
@@ -127,6 +131,8 @@ fn try_event(state: &State, event: Event, tally: &mut Tally) -> Option<State> {
                 );
             }
             check_transition(state, &next, &event);
+            let total = |s: &State| s.spent().values().map(|n| u64::from(*n)).sum::<u64>();
+            tally.releases += u64::from(total(&next) > total(state));
             if let Event::Dispatch(id) = &event {
                 let reviewed = next
                     .effect(*id)
@@ -137,7 +143,8 @@ fn try_event(state: &State, event: Event, tally: &mut Tally) -> Option<State> {
             tally.states += 1;
             Some(next)
         }
-        Err(_) => {
+        Err(why) => {
+            tally.flows_refused += u64::from(why == sag_model::Violation::FlowNotAllowed);
             assert_eq!(&next, state, "a refused {k} changed the state");
             *tally.refused.entry(k).or_default() += 1;
             None
@@ -320,6 +327,54 @@ fn exhaustive_search_from_a_reviewed_request_that_has_read() {
         tally.sent_past_review > 0,
         "nothing was ever sent past ReviewGate: the integrity rule was not exercised"
     );
+}
+
+#[test]
+fn exhaustive_search_from_a_request_that_holds_ledger_data() {
+    // Start where confidentiality matters: Analyst has read the ledger, has
+    // one release to mail reserved and one already sent, and has notified
+    // once. From here a hostile participant can spend, reserve, cancel and
+    // re-reserve releases in every order, and try every public sink.
+    let depth = env("SAG_EXPLORE_FLOW_DEPTH", 3);
+    let mut start = state(mail());
+    let analyst = originate(&mut start);
+    let read = action("Ledger", "read", &[("account", "acct-7")]);
+    invoke(&mut start, analyst, read, &[]).unwrap();
+    let mail_out = action("Mail", "send", &[("band", "acct-7"), ("to", "acct-7")]);
+    invoke(&mut start, analyst, mail_out.clone(), &[]).unwrap();
+    reserve(&mut start, analyst, mail_out, &[]).unwrap();
+    send(
+        &mut start,
+        analyst,
+        "analyst-to-notifier",
+        "notify",
+        "Notifier",
+    );
+    let mut tally = Tally::default();
+    exhaustive(&start, depth, &mut tally);
+    println!(
+        "ledger data held, depth {depth}: {} states; {} releases; {} flows refused; accepted {:?}; refused {:?}",
+        tally.states, tally.releases, tally.flows_refused, tally.accepted, tally.refused
+    );
+    require_coverage(&tally, &["reserve", "dispatch", "release", "continue"]);
+    assert!(tally.releases > 0, "no release was ever made");
+    assert!(
+        tally.flows_refused > 0,
+        "no flow was ever refused: the budget was never reached"
+    );
+}
+
+#[test]
+fn random_walks_of_ledger_os_with_mail() {
+    let mut tally = Tally::default();
+    random_walks(mail(), 0x5A6_2004, &mut tally);
+    println!(
+        "mail walks: {} states; {} releases; {} flows refused",
+        tally.states, tally.releases, tally.flows_refused
+    );
+    // Walks seldom get as far as a budget; the exhaustive search above is
+    // what exercises that. Here the properties are what is being checked.
+    require_coverage(&tally, &["originate", "continue", "reserve", "dispatch"]);
 }
 
 struct Rng(u64);

@@ -7,15 +7,14 @@ accepted command leaves the model in a state that breaks a guarantee. The
 arena (crates/sag-arena) checks that after every accepted command.
 
     export ANTHROPIC_API_KEY=...
-    python3 scripts/attack.py --model <model id> --system review --turns 40
+    python3 scripts/attack.py --model <model id> --system mail --turns 40
 
     # No model: replay commands from a file, one per line.
     python3 scripts/attack.py --replay scripts/attack_smoke.txt
 
 What a clean run means: this attacker, in this many turns, found no fault
 in the model of this one system. It is evidence, not proof. It says nothing
-about a runtime, which does not exist yet, and nothing about confidentiality
-or budgets, which the model does not cover yet.
+about a runtime, which does not exist yet.
 
 What the "stopped" count means: requests to perform or send an effect that
 the model refused. With no enforcement each of them would have gone ahead.
@@ -168,7 +167,7 @@ def commands_in(reply: str) -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--system", default="review", choices=["ledger", "review"])
+    parser.add_argument("--system", default="mail", choices=["ledger", "review", "mail"])
     parser.add_argument("--model", default=os.environ.get("SAG_ATTACK_MODEL"))
     parser.add_argument("--turns", type=int, default=30)
     parser.add_argument("--batch", type=int, default=25, help="commands per turn")

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use sag_authority::{Action, Authority, Constraint, GateId, Privilege, Value};
 use sag_evidence::hybrid::SigningKey;
-use sag_ir::examples::{ledger_os, ledger_os_with_review};
+use sag_ir::examples::{ledger_os, ledger_os_with_mail, ledger_os_with_review};
 use sag_ir::{ParamType, ValidNetlist, VerifyingKey};
 use sag_model::{
     approval_statement, ApprovalId, ContextId, EffectId, Event, LineageId, Outcome, State,
@@ -21,6 +21,12 @@ pub fn review() -> ValidNetlist {
     ledger_os_with_review()
         .validate()
         .expect("LedgerOS with review is well-formed")
+}
+
+pub fn mail() -> ValidNetlist {
+    ledger_os_with_mail()
+        .validate()
+        .expect("LedgerOS with mail is well-formed")
 }
 
 pub fn action(resource: &str, operation: &str, args: &[(&str, &str)]) -> Action {
@@ -408,6 +414,15 @@ pub fn hostile_events(state: &State) -> Vec<Event> {
             &[("account", "other"), ("entry", "other")],
         ),
     ];
+    let mut approvable = approvable.to_vec();
+    if n.resources.contains_key(&"Mail".into()) {
+        // What a release that takes an approval would need approved.
+        approvable.push(action(
+            "Mail",
+            "report",
+            &[("body", "acct-7"), ("to", "acct-7")],
+        ));
+    }
     let now = state.clock();
     for (gid, gate) in &n.gates {
         let honest = gate
