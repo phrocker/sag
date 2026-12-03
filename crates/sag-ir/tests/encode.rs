@@ -224,13 +224,13 @@ fn digest_is_sha256_of_the_whole_encoding() {
 /// added to the netlist was reproduced once by a separate Python script
 /// that writes the bytes from the format description in `encode.rs` and
 /// hashes them with `hashlib`. This value has not been re-derived that
-/// way. The encoding is 3470 bytes.
+/// way. The encoding is 9473 bytes.
 #[test]
 fn golden_digest_of_ledger_os() {
-    assert_eq!(ledger_os().encode().len(), 3470);
+    assert_eq!(ledger_os().encode().len(), 9473);
     assert_eq!(
         ledger_os().digest().to_string(),
-        "0760c608d7f4df5e284e446fec760838f506ee7c4a879427f7b6c984ea7b7277"
+        "e934de84b189c3a76b870c6a4aae778589af948b59b2077a5575175b5dcfa34f"
     );
 }
 

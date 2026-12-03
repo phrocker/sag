@@ -55,6 +55,14 @@
 //! approval at all. What remains assumed is that the approver's key is
 //! held only by the approver and that the verifier is sound.
 //!
+//! # Signed contexts
+//!
+//! [`artifact`] is the same derivation rules as signed evidence: each step
+//! of a request is a statement signed by the one principal entitled to
+//! take it, naming the step before by digest. A verifier holding only the
+//! netlist decides whether a context was validly derived. See
+//! `docs/rfc/0002-signed-artifacts.md`.
+//!
 //! # Integrity
 //!
 //! A domain is what reads and can be misled: a principal on one request,
@@ -92,8 +100,12 @@
 //!
 //! # What this slice does not model yet
 //!
-//! - Only approvals are signed. A continuation is not yet a signed
-//!   artifact; that format is RFC-0002.
+//! - The model's own contexts are records, not signed evidence. Signed
+//!   contexts are in [`artifact`], which a verifier checks without this
+//!   state; the tests hold the two to the same rules. Nothing yet stands
+//!   between an agent and a resource and uses both.
+//! - Approvals name a request by this model's counter, not by the name of
+//!   its signed origin.
 //! - Budgets other than release counts (spend, rate, tokens) are not
 //!   modeled.
 //! - Covert channels: timing, the choice of which action to take, the
@@ -110,6 +122,7 @@
 extern crate alloc;
 
 mod accept;
+pub mod artifact;
 pub mod properties;
 mod state;
 

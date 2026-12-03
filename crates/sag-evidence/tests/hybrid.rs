@@ -45,19 +45,11 @@ fn sizes_and_determinism() {
 }
 
 #[test]
-fn the_example_key_in_the_netlist_is_the_key_its_seeds_give() {
-    assert_eq!(
-        key("Approver").public(),
-        sag_ir::examples::example_approver_key()
-    );
-    // And a second implementation derives the same ML-DSA public key from
-    // the same seed.
+fn a_second_implementation_derives_the_example_approvers_key() {
     let (_, ml_seed) = seeds("Approver");
     let (theirs, _) = ml_dsa_65::KG::keygen_from_seed(&ml_seed);
-    assert_eq!(
-        theirs.into_bytes().as_slice(),
-        sag_ir::examples::EXAMPLE_APPROVER_ML_DSA_65.as_slice()
-    );
+    let (_, ours) = halves(&sag_ir::examples::example_approver_key());
+    assert_eq!(theirs.into_bytes().as_slice(), ours.as_slice());
 }
 
 #[test]
@@ -246,4 +238,28 @@ fn a_malformed_key_is_refused_without_panicking() {
         };
         assert!(!verify(&bad_key, MESSAGE, &good));
     }
+}
+
+/// Prints the example keys as Rust source. Run with
+/// `cargo test -p sag-evidence --test hybrid print_example_keys -- --ignored --nocapture`.
+#[test]
+#[ignore = "a generator, not a check"]
+fn print_example_keys() {
+    for name in sag_ir::examples::EXAMPLE_PRINCIPALS {
+        let (ed, ml) = halves(&key(name).public());
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        println!("KEY {name} {} {}", hex(&ed), hex(&ml));
+    }
+}
+
+#[test]
+fn every_example_key_is_the_key_its_seeds_give() {
+    for name in sag_ir::examples::EXAMPLE_PRINCIPALS {
+        assert_eq!(
+            Some(key(name).public()),
+            sag_ir::examples::example_key(name),
+            "{name}"
+        );
+    }
+    assert_eq!(sag_ir::examples::example_key("Nobody"), None);
 }

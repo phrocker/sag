@@ -399,12 +399,49 @@ MUTANTS = [
  ('sag-model/src/state.rs', '                if let Some(level) = yields {\n                    self.lower(domain.clone(), level);\n                }\n', '', 'dispatch: reading lowers nothing'),
  ('sag-model/src/state.rs', '                    self.lower(domain.clone(), arriving);\n', '', 'continue: a message lowers nothing'),
  ('sag-model/src/state.rs', '                    self.lower(domain.clone(), self.top());', '                    self.lower(domain.clone(), 0);', 'originate: a request starts untrusted'),
+ ('sag-model/src/artifact.rs', '        if verified.expiry < now {', '        if false {', 'artifact: expiry not checked'),
+ ('sag-model/src/artifact.rs', '        if verified.expiry < now {', '        if verified.expiry <= now {', 'artifact: expires one tick early'),
+ ('sag-model/src/artifact.rs', '        if depth == 0 {', '        if false {', 'artifact: no depth limit'),
+ ('sag-model/src/artifact.rs', '        if artifact.id(&self.system) != *id {', '        if false {', 'artifact: names trusted'),
+ ('sag-model/src/artifact.rs', '        if (self.check)(key, &artifact.statement(&self.system), &artifact.signature) {', '        if true {', 'artifact: signature not checked'),
+ ('sag-model/src/artifact.rs', '                if declared.entry != artifact.principal {', '                if false {', 'originate: any entry'),
+ ('sag-model/src/artifact.rs', '                if !artifact.bound.le(&declared.grant) {', '                if false {', 'originate: more than the grant'),
+ ('sag-model/src/artifact.rs', '                self.signed(&declared.principal, artifact, id)?;', '                self.signed(&artifact.principal, artifact, id)?;', 'originate: signed by the entry principal'),
+ ('sag-model/src/artifact.rs', '                if declared.from != from.principal {', '                if false {', 'continue: any sender'),
+ ('sag-model/src/artifact.rs', '                if declared.to != artifact.principal {', '                if false {', 'continue: any recipient'),
+ ('sag-model/src/artifact.rs', '                if !declared.allow.contains(verb) {', '                if false {', 'continue: any verb'),
+ ('sag-model/src/artifact.rs', '                if !artifact.bound.le(&from.bound.meet(&declared.carry)) {', '                if !artifact.bound.le(&from.bound) {', 'continue: carry ignored'),
+ ('sag-model/src/artifact.rs', '                if !artifact.bound.le(&from.bound.meet(&declared.carry)) {', '                if !artifact.bound.le(&declared.carry) {', "continue: sender's bound ignored"),
+ ('sag-model/src/artifact.rs', '                if artifact.expiry > from.expiry {', '                if false {', 'continue: expiry may be extended'),
+ ('sag-model/src/artifact.rs', '                self.signed(&from.principal, artifact, id)?;\n                Verified {\n                    id: *id,\n                    root: from.root,\n                    origin: from.origin,\n                    principal: artifact.principal.clone(),\n                    bound: artifact.bound.clone(),\n                    expiry: artifact.expiry,\n                    arrived: Some(channel.clone()),', '                self.signed(&artifact.principal, artifact, id)?;\n                Verified {\n                    id: *id,\n                    root: from.root,\n                    origin: from.origin,\n                    principal: artifact.principal.clone(),\n                    bound: artifact.bound.clone(),\n                    expiry: artifact.expiry,\n                    arrived: Some(channel.clone()),', 'continue: signed by the recipient'),
+ ('sag-model/src/artifact.rs', '                if artifact.principal != from.principal {\n                    return Err(Refusal::WrongPrincipal);\n                }\n                if !artifact.bound.le(&from.bound) {', '                if !artifact.bound.le(&from.bound) {', 'attenuate: moves to another principal'),
+ ('sag-model/src/artifact.rs', '                if !artifact.bound.le(&from.bound) {\n                    return Err(Refusal::Expansion);\n                }\n                if artifact.expiry != from.expiry {', '                if artifact.expiry != from.expiry {', 'attenuate: may widen'),
+ ('sag-model/src/artifact.rs', '                if artifact.expiry != from.expiry {', '                if artifact.expiry > from.expiry {', 'attenuate: expiry may shorten'),
+ ('sag-model/src/artifact.rs', '                if parents.len() < 2 {', '                if false {', 'join: of one'),
+ ('sag-model/src/artifact.rs', '                if joined.iter().any(|c| c.root != first.root) {', '                if false {', 'join: across requests'),
+ ('sag-model/src/artifact.rs', '                if joined.iter().any(|c| c.principal != first.principal) {', '                if false {', 'join: across principals'),
+ ('sag-model/src/artifact.rs', '                if artifact.principal != first.principal {', '                if false {', 'join: lands at another principal'),
+ ('sag-model/src/artifact.rs', '                    channels.insert(c.arrived.clone().ok_or(Refusal::JoinNotDeclared)?);', '                    channels.extend(c.arrived.clone());', 'join: narrowed branches accepted'),
+ ('sag-model/src/artifact.rs', '                if !declared {', '                if false {', 'join: undeclared'),
+ ('sag-model/src/artifact.rs', '                if artifact.bound != meet {', '                if !artifact.bound.le(&meet) {', 'join: less than the meet accepted'),
+ ('sag-model/src/artifact.rs', '                if artifact.bound != meet {', '                if false {', 'join: any bound'),
+ ('sag-model/src/artifact.rs', '                if artifact.expiry != earliest {', '                if false {', 'join: any expiry'),
+ ('sag-model/src/artifact.rs', '        e.domain(CONTEXT_DOMAIN);\n', '        e.domain(crate::state::APPROVAL_DOMAIN);\n', 'statement: wrong domain'),
+ ('sag-model/src/artifact.rs', '        e.bytes(&system.0);\n', '', 'statement: system not named'),
+ ('sag-model/src/artifact.rs', '        e.value(&self.principal);\n', '', 'statement: principal not named'),
+ ('sag-model/src/artifact.rs', '        e.value(&self.bound);\n', '', 'statement: bound not named'),
+ ('sag-model/src/artifact.rs', '        e.u64(self.expiry);\n        e.finish()', '        e.finish()', 'statement: expiry not named'),
+ ('sag-model/src/artifact.rs', '                e.u8(1);\n                e.bytes(&parent.0);', '                e.u8(1);', 'statement: parent of a continuation not named'),
+ ('sag-model/src/artifact.rs', '                e.value(channel);\n', '', 'statement: channel not named'),
+ ('sag-model/src/artifact.rs', '                e.str(verb);\n', '', 'statement: verb not named'),
+ ('sag-model/src/artifact.rs', '                e.u64(*nonce);\n', '', 'statement: nonce not named'),
+ ('sag-model/src/artifact.rs', '                e.u8(2);\n', '                e.u8(1);\n', 'statement: attenuate tagged as continue'),
 ]
 
 
 # Test files that search large state spaces. They run last, and only for a
 # fault the quicker tests did not notice.
-SLOW = {"explore"}
+SLOW = {"explore", "artifact_search"}
 
 
 def commands(crate: str) -> list[list[str]]:

@@ -37,7 +37,15 @@ jobs:
 
     - name: Generate ANTLR files
       working-directory: python-sag
-      run: make generate
+      # The ANTLR jar is downloaded from Maven Central on first use, and
+      # that download fails now and then. Try a few times before giving up.
+      run: |
+        for attempt in 1 2 3 4 5; do
+          if make generate; then exit 0; fi
+          echo "attempt $attempt failed; waiting before trying again"
+          sleep $((attempt * 15))
+        done
+        exit 1
 
     - name: Lint with ruff
       working-directory: python-sag
