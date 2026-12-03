@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use common::*;
 use sag_authority::{Action, Authority, GateId, Privilege};
@@ -35,8 +35,11 @@ fn offer(
         context,
         action: a,
         approvals: BTreeMap::from([("CommitGate".into(), approval)]),
-        attested: BTreeSet::new(),
     })
+}
+
+fn release(effect: EffectId, context: ContextId) -> Event {
+    Event::Release { effect, context }
 }
 
 fn last(s: &State) -> EffectId {
@@ -202,13 +205,12 @@ fn an_approval_is_for_one_gate_and_each_gate_needs_its_own() {
             context: writer,
             action: a7.clone(),
             approvals: pairs.iter().map(|(g, a)| (GateId::from(*g), *a)).collect(),
-            attested: gates(&["CommitGate", "AuditGate"]),
         })
     };
     assert_eq!(
         ask(&mut s, &[("CommitGate", commit)]),
         Err(Violation::GateNotSatisfied),
-        "one approval does not cover two gates, and attesting is no substitute"
+        "one approval does not cover two gates"
     );
     assert_eq!(
         ask(&mut s, &[("CommitGate", commit), ("AuditGate", commit)]),
@@ -457,7 +459,7 @@ fn releasing_a_reservation_returns_its_approval() {
     .unwrap();
     offer(&mut s, writer, append("acct-7"), a).unwrap();
     let first = last(&s);
-    s.apply(Event::Release(first)).unwrap();
+    s.apply(release(first, writer)).unwrap();
     assert_eq!(status(&s, first), EffectStatus::Cancelled);
     assert_eq!(used(&s, a), ApprovalUse::Fresh);
     assert_eq!(
@@ -466,7 +468,7 @@ fn releasing_a_reservation_returns_its_approval() {
         "a cancelled effect is never sent"
     );
     assert_eq!(
-        s.apply(Event::Release(first)),
+        s.apply(release(first, writer)),
         Err(Violation::WrongEffectState)
     );
 
@@ -476,7 +478,7 @@ fn releasing_a_reservation_returns_its_approval() {
     s.apply(Event::Dispatch(second)).unwrap();
     assert_eq!(used(&s, a), ApprovalUse::Consumed(second));
     assert_eq!(
-        s.apply(Event::Release(second)),
+        s.apply(release(second, writer)),
         Err(Violation::WrongEffectState),
         "what was sent cannot be taken back"
     );
@@ -489,7 +491,7 @@ fn each_lifecycle_event_applies_in_one_state_only() {
     let (mut reserved, writer) = at_writer();
     let e = reserve(&mut reserved, writer, append("acct-7"), &["CommitGate"]).unwrap();
     let mut cancelled = reserved.clone();
-    cancelled.apply(Event::Release(e)).unwrap();
+    cancelled.apply(release(e, writer)).unwrap();
     let mut dispatched = reserved.clone();
     dispatched.apply(Event::Dispatch(e)).unwrap();
     let settle = |outcome| {
@@ -522,7 +524,7 @@ fn each_lifecycle_event_applies_in_one_state_only() {
     };
     let events = [
         ("dispatch", Event::Dispatch(e), "reserved"),
-        ("release", Event::Release(e), "reserved"),
+        ("release", release(e, writer), "reserved"),
         ("complete", complete, "dispatched"),
         ("reconcile", reconcile, "uncertain"),
     ];
@@ -544,7 +546,7 @@ fn each_lifecycle_event_applies_in_one_state_only() {
     }
     for event in [
         Event::Dispatch(EffectId(1)),
-        Event::Release(EffectId(1)),
+        release(EffectId(1), writer),
         Event::Dispatch(EffectId(u64::MAX)),
         Event::Complete {
             effect: EffectId(7),
@@ -688,7 +690,6 @@ fn an_approval_is_refused_where_none_is_needed() {
             context: via_review,
             action: append("acct-7"),
             approvals: BTreeMap::from([("CommitGate".into(), a), ("ReviewGate".into(), a)]),
-            attested: gates(&["ReviewGate"]),
         }),
         Err(Violation::UnneededApproval),
         "ReviewGate takes no approval"
@@ -698,49 +699,331 @@ fn an_approval_is_refused_where_none_is_needed() {
         s.apply(Event::Reserve {
             context: via_review,
             action: append("acct-7"),
-            approvals: BTreeMap::from([("CommitGate".into(), a)]),
-            attested: BTreeSet::new(),
-        }),
-        Err(Violation::GateNotSatisfied),
-        "an approval at one gate does not stand in for the other"
-    );
-    assert_eq!(
-        s.apply(Event::Reserve {
-            context: via_review,
-            action: append("acct-7"),
             approvals: BTreeMap::from([("CommitGate".into(), ApprovalId(99))]),
-            attested: gates(&["ReviewGate"]),
         }),
         Err(Violation::UnknownApproval)
     );
     assert!(s.effects().is_empty());
 }
 
+// ---- who may release ----
+
 #[test]
-fn only_what_was_asked_for_is_recorded_as_attested() {
+fn only_the_holder_releases_a_live_reservation() {
+    let (mut s, writer) = at_writer();
+    let analyst = ContextId(0);
+    let e = reserve(&mut s, writer, append("acct-7"), &["CommitGate"]).unwrap();
+    let narrowed = {
+        let bound = s.context(writer).unwrap().bound.clone();
+        s.apply(Event::Attenuate {
+            context: writer,
+            bound,
+        })
+        .unwrap();
+        *s.contexts().keys().next_back().unwrap()
+    };
+    for other in [analyst, narrowed, ContextId(99)] {
+        assert_eq!(
+            s.apply(release(e, other)),
+            Err(Violation::NotTheHolder),
+            "{other:?} did not reserve it"
+        );
+    }
+    assert_eq!(status(&s, e), EffectStatus::Reserved);
+    assert_eq!(s.apply(release(e, writer)), Ok(()));
+    assert_eq!(status(&s, e), EffectStatus::Cancelled);
+}
+
+#[test]
+fn anyone_clears_up_a_reservation_whose_holder_is_gone() {
+    type Kill = fn(ContextId) -> Event;
+    let killers: [(&str, Kill); 3] = [
+        ("termination", Event::Terminate),
+        ("revocation", |_| Event::RevokeLineage(LineageId(0))),
+        ("expiry", |_| Event::AdvanceTime(101)),
+    ];
+    for (name, kill) in killers {
+        let (mut s, writer) = at_writer();
+        let a = approve(
+            &mut s,
+            "CommitGate",
+            "Approver",
+            writer,
+            &append("acct-7"),
+            900,
+        )
+        .unwrap();
+        offer(&mut s, writer, append("acct-7"), a).unwrap();
+        let e = last(&s);
+        s.apply(kill(writer)).unwrap();
+        assert_eq!(s.apply(release(e, ContextId(99))), Ok(()), "{name}");
+        assert_eq!(status(&s, e), EffectStatus::Cancelled, "{name}");
+        assert_eq!(used(&s, a), ApprovalUse::Fresh, "{name}");
+        properties::check(&s).unwrap();
+    }
+}
+
+// ---- termination ----
+
+#[test]
+fn ending_a_context_ends_everything_derived_from_it() {
     let mut s = State::new(review());
     let analyst = originate(&mut s);
+    let direct = send(&mut s, analyst, "analyst-to-writer", "propose", "Writer");
     let reviewer = send(&mut s, analyst, "analyst-to-reviewer", "review", "Reviewer");
-    let writer = send(&mut s, reviewer, "reviewer-to-writer", "propose", "Writer");
-    let a = approve(
-        &mut s,
-        "CommitGate",
-        "Approver",
-        writer,
-        &append("acct-7"),
-        60,
-    )
-    .unwrap();
-    // The caller also claims a gate that takes an approval and a gate that
-    // does not exist. Neither claim counts for anything or is recorded.
-    s.apply(Event::Reserve {
-        context: writer,
-        action: append("acct-7"),
-        approvals: BTreeMap::from([("CommitGate".into(), a)]),
-        attested: gates(&["CommitGate", "ReviewGate", "NoSuchGate"]),
+    let reviewed = send(&mut s, reviewer, "reviewer-to-writer", "propose", "Writer");
+    s.apply(Event::Join {
+        parents: vec![direct, reviewed],
     })
     .unwrap();
-    let e = last(&s);
-    assert_eq!(s.effect(e).unwrap().attested, gates(&["ReviewGate"]));
-    assert_eq!(s.effect(e).unwrap().approvals.len(), 1);
+    let joined = *s.contexts().keys().next_back().unwrap();
+    let held = reserve(&mut s, joined, append("acct-7"), &["CommitGate"]).unwrap();
+    let other = originate(&mut s);
+
+    // Ending the reviewer's context ends what it sent on and what was
+    // joined from that. The direct branch and the other request live on.
+    s.apply(Event::Terminate(reviewer)).unwrap();
+    for (id, alive) in [
+        (analyst, true),
+        (direct, true),
+        (other, true),
+        (reviewer, false),
+        (reviewed, false),
+        (joined, false),
+    ] {
+        assert_eq!(s.is_valid(id), alive, "{id:?}");
+    }
+    assert_eq!(
+        s.apply(Event::Dispatch(held)),
+        Err(Violation::InvalidContext)
+    );
+    assert_eq!(
+        invoke(&mut s, direct, append("acct-7"), &["CommitGate"]),
+        Ok(())
+    );
+
+    // Ending the root context ends the whole request.
+    s.apply(Event::Terminate(analyst)).unwrap();
+    assert!(!s.is_valid(direct));
+    assert!(s.is_valid(other));
+    assert_eq!(
+        reserve(&mut s, direct, append("acct-7"), &["CommitGate"]),
+        Err(Violation::InvalidContext)
+    );
+    // A second termination does not move the first one's mark.
+    let mark = s.terminated()[&reviewer];
+    s.apply(Event::Terminate(reviewer)).unwrap();
+    assert_eq!(s.terminated()[&reviewer], mark);
+    properties::check(&s).unwrap();
+}
+
+// ---- integrity ----
+
+const UNTRUSTED: usize = 0;
+const REVIEWED: usize = 1;
+const TOP: usize = 2;
+
+fn level(s: &State, context: ContextId) -> usize {
+    s.integrity_of(s.context(context).unwrap())
+}
+
+fn read(s: &mut State, context: ContextId) {
+    invoke(
+        s,
+        context,
+        action("Ledger", "read", &[("account", "acct-7")]),
+        &[],
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_domain_falls_to_the_level_of_what_it_reads_when_it_is_sent() {
+    let mut s = State::new(review());
+    let analyst = originate(&mut s);
+    assert_eq!(level(&s, analyst), TOP, "nothing has been read yet");
+    let e = reserve(
+        &mut s,
+        analyst,
+        action("Model", "complete", &[("prompt", "p")]),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(level(&s, analyst), TOP, "a reservation reads nothing");
+    s.apply(Event::Dispatch(e)).unwrap();
+    assert_eq!(
+        level(&s, analyst),
+        UNTRUSTED,
+        "the model's output is untrusted"
+    );
+    // An append yields nothing and lowers nothing.
+    let mut t = State::new(ledger());
+    let a = originate(&mut t);
+    let w = send(&mut t, a, "analyst-to-writer", "propose", "Writer");
+    invoke(&mut t, w, append("acct-7"), &["CommitGate"]).unwrap();
+    assert_eq!(level(&t, w), TOP);
+    properties::check(&s).unwrap();
+    properties::check(&t).unwrap();
+}
+
+#[test]
+fn a_message_is_as_trusted_as_its_sender_when_it_was_sent() {
+    let mut s = State::new(review());
+    let analyst = originate(&mut s);
+    let early = send(&mut s, analyst, "analyst-to-writer", "propose", "Writer");
+    assert_eq!(level(&s, early), TOP);
+    read(&mut s, analyst);
+    assert_eq!(level(&s, analyst), UNTRUSTED);
+    assert_eq!(
+        level(&s, early),
+        TOP,
+        "what was sent before the read carried nothing from it"
+    );
+    // A narrowed context is the same domain: it has read what the domain
+    // has read.
+    let bound = s.context(analyst).unwrap().bound.clone();
+    s.apply(Event::Attenuate {
+        context: analyst,
+        bound,
+    })
+    .unwrap();
+    let narrowed = *s.contexts().keys().next_back().unwrap();
+    assert_eq!(level(&s, narrowed), UNTRUSTED);
+    // Sent after the read, the message lowers the writer, including the
+    // context that arrived earlier: it is one domain.
+    let late = send(&mut s, narrowed, "analyst-to-writer", "propose", "Writer");
+    assert_eq!(level(&s, late), UNTRUSTED);
+    assert_eq!(level(&s, early), UNTRUSTED);
+    // Another request is another domain.
+    let analyst2 = originate(&mut s);
+    assert_eq!(level(&s, analyst2), TOP);
+    properties::check(&s).unwrap();
+}
+
+/// A request on which Analyst has read the ledger, sent on through
+/// Reviewer only.
+fn reviewed_after_a_read() -> (State, ContextId, ContextId) {
+    let mut s = State::new(review());
+    let analyst = originate(&mut s);
+    read(&mut s, analyst);
+    let reviewer = send(&mut s, analyst, "analyst-to-reviewer", "review", "Reviewer");
+    assert_eq!(level(&s, reviewer), UNTRUSTED);
+    let writer = send(&mut s, reviewer, "reviewer-to-writer", "propose", "Writer");
+    (s, analyst, writer)
+}
+
+#[test]
+fn review_is_the_only_way_up_and_only_as_far_as_the_channel_vouches() {
+    let (mut s, _, writer) = reviewed_after_a_read();
+    assert_eq!(level(&s, writer), REVIEWED, "the reviewer vouches for it");
+    assert_eq!(
+        invoke(&mut s, writer, append("acct-7"), &[]),
+        Err(Violation::GateNotSatisfied),
+        "review does not stand in for the approval"
+    );
+    assert_eq!(
+        invoke(&mut s, writer, append("acct-7"), &["CommitGate"]),
+        Ok(())
+    );
+    properties::check(&s).unwrap();
+}
+
+#[test]
+fn an_untrusted_message_stops_the_reviewed_route_and_review_does_not_lift_it() {
+    // The direct, unreviewed message arrives first.
+    let mut s = State::new(review());
+    let analyst = originate(&mut s);
+    read(&mut s, analyst);
+    let direct = send(&mut s, analyst, "analyst-to-writer", "propose", "Writer");
+    assert_eq!(level(&s, direct), UNTRUSTED);
+    let reviewer = send(&mut s, analyst, "analyst-to-reviewer", "review", "Reviewer");
+    let reviewed = send(&mut s, reviewer, "reviewer-to-writer", "propose", "Writer");
+    assert_eq!(
+        level(&s, reviewed),
+        UNTRUSTED,
+        "the writer has already taken in the unreviewed message"
+    );
+    // The reservation itself is refused: nothing is recorded and no
+    // approval is taken hold of.
+    let effects_before = s.effects().len();
+    assert_eq!(
+        reserve(&mut s, reviewed, append("acct-7"), &["CommitGate"]),
+        Err(Violation::GateNotSatisfied)
+    );
+    assert_eq!(s.effects().len(), effects_before);
+    assert!(s.approvals().values().all(|a| a.used == ApprovalUse::Fresh));
+    assert_eq!(
+        invoke(&mut s, reviewed, append("acct-7"), &["CommitGate"]),
+        Err(Violation::GateNotSatisfied),
+        "ReviewGate demands a level this writer no longer has"
+    );
+    s.apply(Event::Join {
+        parents: vec![direct, reviewed],
+    })
+    .unwrap();
+    let joined = *s.contexts().keys().next_back().unwrap();
+    assert_eq!(
+        invoke(&mut s, joined, append("acct-7"), &["CommitGate"]),
+        Err(Violation::GateNotSatisfied)
+    );
+    // The direct route never needed ReviewGate and still works.
+    assert_eq!(
+        invoke(&mut s, direct, append("acct-7"), &["CommitGate"]),
+        Ok(())
+    );
+    assert!(s
+        .effects()
+        .iter()
+        .all(|e| e.dispatched.is_none() || !e.gates.contains(&"ReviewGate".into())));
+    properties::check(&s).unwrap();
+}
+
+#[test]
+fn an_untrusted_message_that_arrives_after_the_reservation_stops_the_dispatch() {
+    let (mut s, analyst, writer) = reviewed_after_a_read();
+    let e = reserve(&mut s, writer, append("acct-7"), &["CommitGate"]).unwrap();
+    send(&mut s, analyst, "analyst-to-writer", "propose", "Writer");
+    assert_eq!(level(&s, writer), UNTRUSTED);
+    assert_eq!(
+        s.apply(Event::Dispatch(e)),
+        Err(Violation::GateNotSatisfied),
+        "the integrity condition is checked again when the effect is sent"
+    );
+    assert_eq!(status(&s, e), EffectStatus::Reserved);
+    properties::check(&s).unwrap();
+}
+
+#[test]
+fn what_a_long_lived_principal_reads_sticks_across_requests() {
+    let mut n = sag_ir::examples::ledger_os_with_review();
+    n.principals.get_mut(&"Writer".into()).unwrap().instance = sag_ir::Instance::LongLived;
+    let mut s = State::new(n.validate().expect("a long-lived writer is well-formed"));
+    // Request 1 reaches the writer unreviewed, after a read.
+    let analyst1 = originate(&mut s);
+    read(&mut s, analyst1);
+    let writer1 = send(&mut s, analyst1, "analyst-to-writer", "propose", "Writer");
+    assert_eq!(level(&s, writer1), UNTRUSTED);
+    // Request 2 reads nothing and goes through review. The writer is the
+    // same instance and is still at the level request 1 left it.
+    let analyst2 = originate(&mut s);
+    let reviewer2 = send(
+        &mut s,
+        analyst2,
+        "analyst-to-reviewer",
+        "review",
+        "Reviewer",
+    );
+    assert_eq!(
+        level(&s, reviewer2),
+        TOP,
+        "the reviewer is fresh per request"
+    );
+    let writer2 = send(&mut s, reviewer2, "reviewer-to-writer", "propose", "Writer");
+    assert_eq!(level(&s, writer2), UNTRUSTED);
+    assert_eq!(
+        invoke(&mut s, writer2, append("acct-7"), &["CommitGate"]),
+        Err(Violation::GateNotSatisfied)
+    );
+    assert_eq!(s.integrity().len(), 4, "one writer domain, not two");
+    properties::check(&s).unwrap();
 }

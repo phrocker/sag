@@ -209,6 +209,12 @@ pub struct Channel {
     /// The highest confidentiality label the channel may carry. `None`
     /// means only the lowest.
     pub accepts: Option<String>,
+    /// The integrity level the sender vouches for. What arrives over this
+    /// channel counts as at least this trusted, whatever the sender has
+    /// read. Declaring it is a statement of trust in the sender: it is the
+    /// only way integrity rises. `None` means the channel vouches for
+    /// nothing and passes on the sender's own level.
+    pub endorses: Option<String>,
 }
 
 /// A declared join: one principal merging contexts that arrive on several

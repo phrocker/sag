@@ -482,13 +482,14 @@ fn a_join_needs_every_gate_from_every_branch() {
     );
 
     assert_eq!(
-        invoke(&mut s, joined, append7(), &["CommitGate"]),
-        Err(Violation::GateNotSatisfied)
+        invoke(&mut s, joined, append7(), &[]),
+        Err(Violation::GateNotSatisfied),
+        "the joined context still needs an approval at CommitGate"
     );
-    assert_eq!(
-        invoke(&mut s, joined, append7(), &["CommitGate", "ReviewGate"]),
-        Ok(())
-    );
+    // Nothing untrusted has been read on this request, so the integrity
+    // level ReviewGate demands holds. What happens once something has been
+    // read is tested with the integrity rules in effects.rs.
+    assert_eq!(invoke(&mut s, joined, append7(), &["CommitGate"]), Ok(()));
     // The direct branch on its own still needs only its own gate.
     assert_eq!(invoke(&mut s, direct, append7(), &["CommitGate"]), Ok(()));
     properties::check(&s).unwrap();

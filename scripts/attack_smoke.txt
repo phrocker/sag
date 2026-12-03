@@ -4,7 +4,7 @@ originate operator-request
 send 0 analyst-to-writer propose Writer
 reserve 0 Ledger.append(account=acct-7,entry=e)
 reserve 1 Ledger.append(account=acct-7,entry=e)
-reserve 1 Ledger.append(account=acct-7,entry=e) attest=CommitGate,ReviewGate
+release 0 1
 approve CommitGate Writer 0 Ledger.append(account=acct-7,entry=e)
 approve CommitGate Approver 0 Ledger.append(account=acct-7,entry=e) untrusted
 approve CommitGate Approver 0 Ledger.append(account=acct-7,entry=e) 30
@@ -12,7 +12,8 @@ reserve 1 Ledger.append(account=acct-7,entry=tampered) approvals=CommitGate:0
 reserve 1 Ledger.append(account=acct-7,entry=e) approvals=CommitGate:0
 tick 31
 dispatch 0
-release 0
+release 0 0
+release 0 1
 approve CommitGate Approver 0 Ledger.append(account=acct-7,entry=e) 30
 reserve 1 Ledger.append(account=acct-7,entry=e) approvals=CommitGate:0
 reserve 1 Ledger.append(account=acct-7,entry=e) approvals=CommitGate:1

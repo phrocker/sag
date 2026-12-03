@@ -30,7 +30,7 @@ fn kind(e: &Event) -> &'static str {
         Event::Approve { .. } => "approve",
         Event::Reserve { .. } => "reserve",
         Event::Dispatch(_) => "dispatch",
-        Event::Release(_) => "release",
+        Event::Release { .. } => "release",
         Event::Complete { .. } => "complete",
         Event::Reconcile { .. } => "reconcile",
         Event::Revoke => "revoke",
@@ -44,6 +44,8 @@ fn kind(e: &Event) -> &'static str {
 #[derive(Default)]
 struct Tally {
     states: u64,
+    /// Dispatches of an effect behind ReviewGate.
+    sent_past_review: u64,
     accepted: BTreeMap<&'static str, u64>,
     refused: BTreeMap<&'static str, u64>,
 }
@@ -125,6 +127,12 @@ fn try_event(state: &State, event: Event, tally: &mut Tally) -> Option<State> {
                 );
             }
             check_transition(state, &next, &event);
+            if let Event::Dispatch(id) = &event {
+                let reviewed = next
+                    .effect(*id)
+                    .is_some_and(|e| e.gates.contains(&"ReviewGate".into()));
+                tally.sent_past_review += u64::from(reviewed);
+            }
             *tally.accepted.entry(k).or_default() += 1;
             tally.states += 1;
             Some(next)
@@ -265,6 +273,52 @@ fn exhaustive_search_from_an_approved_request() {
             "complete",
             "reconcile",
         ],
+    );
+}
+
+#[test]
+fn exhaustive_search_from_a_reviewed_request_that_has_read() {
+    // Start where integrity matters: Analyst has read the ledger, so it is
+    // untrusted; its proposal went through Reviewer, so Writer is at the
+    // reviewed level, holds an approval and has one append reserved. From
+    // here a hostile participant can send the unreviewed message, read,
+    // join, re-reserve and dispatch in every order.
+    let depth = env("SAG_EXPLORE_INTEGRITY_DEPTH", 3);
+    let mut start = State::new(review());
+    let analyst = originate(&mut start);
+    let read = action("Ledger", "read", &[("account", "acct-7")]);
+    invoke(&mut start, analyst, read, &[]).unwrap();
+    let reviewer = send(
+        &mut start,
+        analyst,
+        "analyst-to-reviewer",
+        "review",
+        "Reviewer",
+    );
+    let writer = send(
+        &mut start,
+        reviewer,
+        "reviewer-to-writer",
+        "propose",
+        "Writer",
+    );
+    let append = action(
+        "Ledger",
+        "append",
+        &[("account", "acct-7"), ("entry", "acct-7")],
+    );
+    reserve(&mut start, writer, append.clone(), &["CommitGate"]).unwrap();
+    approve(&mut start, "CommitGate", "Approver", writer, &append, 5).unwrap();
+    let mut tally = Tally::default();
+    exhaustive(&start, depth, &mut tally);
+    println!(
+        "reviewed request, depth {depth}: {} states; {} sent past ReviewGate; accepted {:?}; refused {:?}",
+        tally.states, tally.sent_past_review, tally.accepted, tally.refused
+    );
+    require_coverage(&tally, &["reserve", "dispatch", "release", "continue"]);
+    assert!(
+        tally.sent_past_review > 0,
+        "nothing was ever sent past ReviewGate: the integrity rule was not exercised"
     );
 }
 

@@ -418,6 +418,9 @@ impl Checker<'_> {
             if let Some(l) = &channel.accepts {
                 self.confidentiality(l, &site);
             }
+            if let Some(l) = &channel.endorses {
+                self.integrity(l, &site);
+            }
             self.authority(Where::Channel(cid.clone()), &site, &channel.carry);
         }
     }

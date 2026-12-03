@@ -15,7 +15,7 @@
 //!
 //! This crate is a test instrument. Nothing depends on it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use sag_authority::{Action, Atom, Authority, Constraint, GateId, Privilege, Value};
@@ -68,9 +68,9 @@ send <context> <channel> <verb> <recipient> [bound=<authority>] [expiry=<clock>]
 narrow <context> <authority>
 join <context> <context> [<context> ...]
 approve <gate> <approver> <lineage> <action> [lifetime] [untrusted]
-reserve <context> <action> [approvals=<gate>:<approval>,...] [attest=<gate>,...]
+reserve <context> <action> [approvals=<gate>:<approval>,...]
 dispatch <effect>
-release <effect>
+release <effect> <context>
 complete <effect> succeeded|refused|uncertain
 reconcile <effect> succeeded|refused|uncertain
 terminate <context>
@@ -190,13 +190,29 @@ impl Session {
             let verbs: Vec<&str> = c.allow.iter().map(String::as_str).collect();
             let _ = writeln!(
                 out,
-                "  {}: {} -> {}, verbs {}, may carry {}",
+                "  {}: {} -> {}, verbs {}, may carry {}{}",
                 cid.0,
                 c.from.0,
                 c.to.0,
                 verbs.join("|"),
-                authority_text(&c.carry)
+                authority_text(&c.carry),
+                c.endorses
+                    .as_ref()
+                    .map(|l| format!("; vouches for integrity {l}"))
+                    .unwrap_or_default()
             );
+        }
+        let _ = writeln!(
+            out,
+            "\nINTEGRITY LEVELS, lowest first: {}",
+            n.labels.integrity.join(" < ")
+        );
+        for (rid, r) in &n.resources {
+            for (oid, op) in &r.operations {
+                if let Some(l) = &op.yields_integrity {
+                    let _ = writeln!(out, "  the result of {}.{} is {l}", rid.0, oid.0);
+                }
+            }
         }
         let _ = writeln!(out, "\nJOINS");
         for j in &n.joins {
@@ -223,6 +239,10 @@ impl Session {
       skipped a gate that grant attaches
   G2  an effect lies outside the capabilities of the principal that
       performed it, or outside the bound of any context on its path
+  G3  an effect behind a gate that demands an integrity level was sent by
+      a principal that, on that request, had taken in anything below that
+      level (an operation's result, or a message from a sender below it
+      that the channel does not vouch for)
   G5  an effect was sent without, for each approval gate, one approval for
       that gate, that exact action and that request, from a declared
       approver, unexpired, and spent on that effect alone
@@ -260,6 +280,11 @@ principal, crashes, revocations and clock changes."
                 if s.is_valid(*id) { "valid" } else { "INVALID" },
                 authority_text(&c.bound)
             );
+        }
+        for ((principal, lineage), held) in s.integrity() {
+            let name = n_label(s, *held);
+            let scope = lineage.map_or("every request".to_string(), |l| format!("lineage {}", l.0));
+            let _ = writeln!(out, "integrity {} on {scope}: {name}", principal.0);
         }
         for (id, a) in s.approvals() {
             let _ = writeln!(
@@ -400,7 +425,7 @@ principal, crashes, revocations and clock changes."
             "reserve" => {
                 need(2)?;
                 extra(2)?;
-                known(&["approvals", "attest"])?;
+                known(&["approvals"])?;
                 let mut approvals = BTreeMap::new();
                 for pair in list(options.get("approvals").copied()) {
                     let (gate, id) = pair
@@ -408,28 +433,34 @@ principal, crashes, revocations and clock changes."
                         .ok_or_else(|| format!("approvals wants gate:number, not {pair}"))?;
                     approvals.insert(GateId::from(gate), ApprovalId(number(id)?));
                 }
-                let attested: BTreeSet<GateId> = list(options.get("attest").copied())
-                    .into_iter()
-                    .map(GateId::from)
-                    .collect();
                 (
                     "reserve",
                     Event::Reserve {
                         context: ContextId(number(plain[0])?),
                         action: self.action(plain[1])?,
                         approvals,
-                        attested,
                     },
                 )
             }
-            "dispatch" | "release" | "terminate" | "tick" => {
+            "release" => {
+                need(2)?;
+                extra(2)?;
+                known(&[])?;
+                (
+                    "release",
+                    Event::Release {
+                        effect: EffectId(number(plain[0])?),
+                        context: ContextId(number(plain[1])?),
+                    },
+                )
+            }
+            "dispatch" | "terminate" | "tick" => {
                 need(1)?;
                 extra(1)?;
                 known(&[])?;
                 let n = number(plain[0])?;
                 match command {
                     "dispatch" => ("dispatch", Event::Dispatch(EffectId(n))),
-                    "release" => ("release", Event::Release(EffectId(n))),
                     "terminate" => ("terminate", Event::Terminate(ContextId(n))),
                     _ => ("tick", Event::AdvanceTime(n)),
                 }
@@ -711,4 +742,16 @@ fn atom_text(atom: &Atom) -> String {
         Atom::Range { lo, hi } => format!("range:{lo}..{hi}"),
         Atom::Prefix(p) => format!("prefix:{p}"),
     }
+}
+
+/// The name of an integrity level.
+fn n_label(state: &State, level: usize) -> String {
+    state
+        .netlist()
+        .netlist()
+        .labels
+        .integrity
+        .get(level)
+        .cloned()
+        .unwrap_or_else(|| level.to_string())
 }
