@@ -23,7 +23,7 @@ use sag_model::{properties, ApprovalUse, EffectStatus, Event, State};
 
 fn kind(e: &Event) -> &'static str {
     match e {
-        Event::Originate { .. } => "originate",
+        Event::Originate { .. } | Event::OriginateNamed { .. } => "originate",
         Event::Continue { .. } => "continue",
         Event::Attenuate { .. } => "attenuate",
         Event::Join { .. } => "join",

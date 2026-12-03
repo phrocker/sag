@@ -170,10 +170,15 @@ pub fn non_expansion(state: &State) -> Result<(), Broken> {
         }
         match &c.via {
             Via::Origin => {
-                if state.netlist().grant(&c.origin) != Some(&c.bound) {
+                // A request may ask for less than its origin grants.
+                let within = state
+                    .netlist()
+                    .grant(&c.origin)
+                    .is_some_and(|grant| c.bound.le(grant));
+                if !within {
                     return broken(
                         "non-expansion",
-                        format!("{id:?} does not hold exactly its origin's grant"),
+                        format!("{id:?} holds more than its origin's grant"),
                     );
                 }
             }
@@ -352,11 +357,14 @@ pub fn approval_integrity(state: &State) -> Result<(), Broken> {
     let digest = state.netlist().digest();
     let mut statements = BTreeSet::new();
     for (id, a) in state.approvals() {
+        let Some(request) = state.request_name(a.root) else {
+            return broken("G5", format!("{id:?} is for a request with no name"));
+        };
         let statement = approval_statement(
             &digest,
             &a.gate,
             &a.approver,
-            a.root,
+            &request,
             &a.action,
             a.expiry,
             a.rendered_trusted,

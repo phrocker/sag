@@ -352,9 +352,9 @@ name = "sag-runtime"
 version = "0.0.0"
 dependencies = [
  "sag-authority",
+ "sag-evidence",
  "sag-ir",
  "sag-model",
- "sag-protocol",
 ]
 
 [[package]]
