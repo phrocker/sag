@@ -20,28 +20,39 @@ fn principal(identity: Identity) -> Principal {
     }
 }
 
-/// The Ed25519 half of the example approver's key.
-///
-/// It belongs to the key whose 32-byte seed is the SHA-256 of the text
-/// `sag example key: Approver`. The seed is public, so this key protects
-/// nothing: it exists so that examples and tests can sign.
-pub const EXAMPLE_APPROVER_ED25519: [u8; 32] = [
-    0x95, 0x12, 0x1e, 0x99, 0x13, 0x5f, 0xf1, 0x4b, 0x3b, 0xfc, 0xd3, 0xb3, 0xbb, 0x10, 0xfe, 0x56,
-    0xec, 0xc4, 0x46, 0xdd, 0x8c, 0xf8, 0x53, 0x28, 0xc6, 0x2d, 0xa7, 0x32, 0x7e, 0x72, 0x7d, 0x8d,
+/// The principals the examples give keys to.
+pub const EXAMPLE_PRINCIPALS: [&str; 6] = [
+    "Operator", "Analyst", "Writer", "Approver", "Reviewer", "Notifier",
 ];
 
-/// The ML-DSA-65 half of the example approver's key: the key generated
-/// from the 32-byte seed that is the SHA-256 of the text
-/// `sag example key: Approver / ML-DSA-65`. Public for the same reason.
-pub const EXAMPLE_APPROVER_ML_DSA_65: [u8; crate::ML_DSA_65_KEY_LEN] =
-    crate::example_key::ML_DSA_65;
+/// The example verifying key of a principal, or `None` for a name that is
+/// not in [`EXAMPLE_PRINCIPALS`].
+///
+/// Each is the hybrid key whose two 32-byte seeds are the SHA-256 of the
+/// texts `sag example key: <name>` and `sag example key: <name> /
+/// ML-DSA-65`. The seeds are public, so these keys protect nothing: they
+/// exist so that examples and tests can sign.
+pub fn example_key(name: &str) -> Option<VerifyingKey> {
+    crate::example_key::KEYS
+        .iter()
+        .find(|(n, _, _)| *n == name)
+        .map(|(_, ed25519, ml_dsa_65)| VerifyingKey::Ed25519MlDsa65 {
+            ed25519: *ed25519,
+            ml_dsa_65: ml_dsa_65.to_vec(),
+        })
+}
 
 /// The example approver's hybrid verifying key.
 pub fn example_approver_key() -> VerifyingKey {
-    VerifyingKey::Ed25519MlDsa65 {
-        ed25519: EXAMPLE_APPROVER_ED25519,
-        ml_dsa_65: EXAMPLE_APPROVER_ML_DSA_65.to_vec(),
+    example_key("Approver").expect("the approver is an example principal")
+}
+
+/// Gives every example principal in a netlist its example key.
+fn with_keys(mut n: Netlist) -> Netlist {
+    for (id, p) in &mut n.principals {
+        p.key = example_key(&id.0);
     }
+    n
 }
 
 fn external() -> Identity {
@@ -111,7 +122,7 @@ pub fn ledger_os() -> Netlist {
         )]),
     };
 
-    Netlist {
+    with_keys(Netlist {
         schema: SCHEMA_VERSION,
         system: "LedgerOS".into(),
         version: 1,
@@ -125,13 +136,7 @@ pub fn ledger_os() -> Netlist {
             ("Operator".into(), principal(external())),
             ("Analyst".into(), principal(Identity::Measured)),
             ("Writer".into(), principal(Identity::Measured)),
-            (
-                "Approver".into(),
-                Principal {
-                    key: Some(example_approver_key()),
-                    ..principal(external())
-                },
-            ),
+            ("Approver".into(), principal(external())),
         ]),
         resources: BTreeMap::from([("Ledger".into(), ledger), ("Model".into(), model)]),
         gates: BTreeMap::from([(
@@ -211,7 +216,7 @@ pub fn ledger_os() -> Netlist {
                 to: FlowTarget::AcceptingAtMost("public".into()),
             },
         ]),
-    }
+    })
 }
 
 /// LedgerOS with a second route into `Writer` and a declared join.
@@ -273,7 +278,7 @@ pub fn ledger_os_with_review() -> Netlist {
         at: "Writer".into(),
         channels: BTreeSet::from(["analyst-to-writer".into(), "reviewer-to-writer".into()]),
     });
-    n
+    with_keys(n)
 }
 
 /// LedgerOS with review, plus ways for ledger data to leave: a public mail
@@ -378,5 +383,5 @@ pub fn ledger_os_with_mail() -> Netlist {
             releases_per_lineage: 3,
         },
     );
-    n
+    with_keys(n)
 }
