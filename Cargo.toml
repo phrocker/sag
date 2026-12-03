@@ -12,6 +12,7 @@ members = [
     "crates/sag-runtime",
     "crates/sag-wasm",
     "crates/sag-cli",
+    "crates/sag-arena",
 ]
 
 [workspace.package]

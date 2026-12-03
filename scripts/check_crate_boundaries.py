@@ -28,6 +28,8 @@ ALLOWED = {
     "sag-runtime": {"sag-authority", "sag-ir", "sag-model", "sag-protocol"},
     "sag-wasm": {"sag-runtime", "sag-model", "sag-ir", "sag-authority"},
     "sag-cli": {"sag-compiler", "sag-protocol", "sag-ir", "sag-analysis"},
+    # A test instrument: a text interface to the model, for attacking it.
+    "sag-arena": {"sag-authority", "sag-ir", "sag-model"},
 }
 
 # crates that must stay no_std + alloc with no external dependencies

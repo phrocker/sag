@@ -19,7 +19,7 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::*;
-use sag_model::{properties, Event, State};
+use sag_model::{properties, ApprovalUse, EffectStatus, Event, State};
 
 fn kind(e: &Event) -> &'static str {
     match e {
@@ -27,8 +27,14 @@ fn kind(e: &Event) -> &'static str {
         Event::Continue { .. } => "continue",
         Event::Attenuate { .. } => "attenuate",
         Event::Join { .. } => "join",
-        Event::Invoke { .. } => "invoke",
+        Event::Approve { .. } => "approve",
+        Event::Reserve { .. } => "reserve",
+        Event::Dispatch(_) => "dispatch",
+        Event::Release(_) => "release",
+        Event::Complete { .. } => "complete",
+        Event::Reconcile { .. } => "reconcile",
         Event::Revoke => "revoke",
+        Event::RevokeLineage(_) => "revoke-lineage",
         Event::AdvanceTime(_) => "advance-time",
         Event::Crash => "crash",
         Event::Terminate(_) => "terminate",
@@ -42,6 +48,71 @@ struct Tally {
     refused: BTreeMap<&'static str, u64>,
 }
 
+/// What may follow what, stated apart from the model: the lifecycle of
+/// requirement R3 as a table.
+fn may_follow(before: EffectStatus, after: EffectStatus) -> bool {
+    use EffectStatus::*;
+    before == after
+        || matches!(
+            (before, after),
+            (Reserved, Dispatched | Cancelled)
+                | (Dispatched, Succeeded | Refused | Uncertain)
+                | (Uncertain, Succeeded | Refused)
+        )
+}
+
+/// Checks one accepted step against the lifecycle: nothing recorded is
+/// rewritten, no effect moves backwards, and a spent approval stays spent.
+fn check_transition(before: &State, after: &State, event: &Event) {
+    assert!(after.effects().len() >= before.effects().len());
+    for (old, new) in before.effects().iter().zip(after.effects()) {
+        assert!(
+            may_follow(old.status, new.status),
+            "{event:?} moved an effect from {:?} to {:?}",
+            old.status,
+            new.status
+        );
+        assert_eq!(
+            (&old.context, &old.action, &old.gates, &old.approvals),
+            (&new.context, &new.action, &new.gates, &new.approvals),
+            "{event:?} rewrote a recorded effect"
+        );
+        if old.dispatched.is_some() {
+            assert_eq!(
+                old.dispatched, new.dispatched,
+                "{event:?} re-stamped a dispatch"
+            );
+        }
+    }
+    for (id, old) in before.approvals() {
+        let new = &after.approvals()[id];
+        assert_eq!(
+            (&old.gate, &old.approver, old.root, &old.action, old.expiry),
+            (&new.gate, &new.approver, new.root, &new.action, new.expiry),
+            "{event:?} rewrote an approval"
+        );
+        if matches!(old.used, ApprovalUse::Consumed(_)) {
+            assert_eq!(old.used, new.used, "{event:?} unspent an approval");
+        }
+    }
+    let sent = |s: &State| {
+        s.effects()
+            .iter()
+            .filter(|e| e.dispatched.is_some())
+            .count()
+    };
+    let spent = |s: &State| {
+        s.approvals()
+            .values()
+            .filter(|a| matches!(a.used, ApprovalUse::Consumed(_)))
+            .count()
+    };
+    assert!(
+        spent(after) == spent(before) || sent(after) > sent(before),
+        "{event:?} spent an approval without sending an effect"
+    );
+}
+
 fn try_event(state: &State, event: Event, tally: &mut Tally) -> Option<State> {
     let k = kind(&event);
     let mut next = state.clone();
@@ -53,6 +124,7 @@ fn try_event(state: &State, event: Event, tally: &mut Tally) -> Option<State> {
                     b.property, b.detail
                 );
             }
+            check_transition(state, &next, &event);
             *tally.accepted.entry(k).or_default() += 1;
             tally.states += 1;
             Some(next)
@@ -105,7 +177,10 @@ fn exhaustive_search_of_ledger_os() {
         "LedgerOS, depth {depth}: {} states; accepted {:?}; refused {:?}",
         tally.states, tally.accepted, tally.refused
     );
-    require_coverage(&tally, &["originate", "continue", "attenuate", "invoke"]);
+    require_coverage(
+        &tally,
+        &["originate", "continue", "attenuate", "reserve", "approve"],
+    );
     assert!(
         tally.refused.get("join").copied().unwrap_or(0) > 0,
         "joins were never attempted"
@@ -148,7 +223,49 @@ fn exhaustive_search_from_two_routes_into_writer() {
         "two routes, depth {depth}: {} states; accepted {:?}; refused {:?}",
         tally.states, tally.accepted, tally.refused
     );
-    require_coverage(&tally, &["continue", "attenuate", "invoke", "join"]);
+    require_coverage(&tally, &["continue", "attenuate", "reserve", "join"]);
+}
+
+#[test]
+fn exhaustive_search_from_an_approved_request() {
+    // Start where the lifecycle is in reach: Writer holds the right to
+    // append, one approval is fresh and one append is already reserved.
+    // Every hostile sequence from here is tried, so reuse of an approval,
+    // dispatch, release, every outcome and reconciliation are exercised.
+    let depth = env("SAG_EXPLORE_EFFECT_DEPTH", 3);
+    let mut start = State::new(ledger());
+    let analyst = originate(&mut start);
+    let writer = send(
+        &mut start,
+        analyst,
+        "analyst-to-writer",
+        "propose",
+        "Writer",
+    );
+    let append = action(
+        "Ledger",
+        "append",
+        &[("account", "acct-7"), ("entry", "acct-7")],
+    );
+    reserve(&mut start, writer, append.clone(), &["CommitGate"]).unwrap();
+    approve(&mut start, "CommitGate", "Approver", writer, &append, 5).unwrap();
+    let mut tally = Tally::default();
+    exhaustive(&start, depth, &mut tally);
+    println!(
+        "approved request, depth {depth}: {} states; accepted {:?}; refused {:?}",
+        tally.states, tally.accepted, tally.refused
+    );
+    require_coverage(
+        &tally,
+        &[
+            "approve",
+            "reserve",
+            "dispatch",
+            "release",
+            "complete",
+            "reconcile",
+        ],
+    );
 }
 
 struct Rng(u64);
@@ -172,8 +289,12 @@ fn random_walks(netlist: sag_ir::ValidNetlist, seed: u64, tally: &mut Tally) {
             let mut events = hostile_events(&state);
             // Invalidating everything is always available and would end most
             // walks early, so those events are tried only occasionally.
-            let wipe =
-                |e: &Event| matches!(e, Event::Revoke | Event::Crash | Event::AdvanceTime(_));
+            let wipe = |e: &Event| {
+                matches!(
+                    e,
+                    Event::Revoke | Event::RevokeLineage(_) | Event::Crash | Event::AdvanceTime(_)
+                )
+            };
             if r.below(8) != 0 {
                 events.retain(|e| !wipe(e));
             }
@@ -196,7 +317,18 @@ fn random_walks_of_ledger_os() {
         "LedgerOS walks: {} states; accepted {:?}; refused {:?}",
         tally.states, tally.accepted, tally.refused
     );
-    require_coverage(&tally, &["originate", "continue", "attenuate", "invoke"]);
+    require_coverage(
+        &tally,
+        &[
+            "originate",
+            "continue",
+            "attenuate",
+            "approve",
+            "reserve",
+            "dispatch",
+            "complete",
+        ],
+    );
 }
 
 #[test]
@@ -209,7 +341,15 @@ fn random_walks_of_ledger_os_with_review() {
     );
     require_coverage(
         &tally,
-        &["originate", "continue", "attenuate", "invoke", "join"],
+        &[
+            "originate",
+            "continue",
+            "attenuate",
+            "approve",
+            "reserve",
+            "dispatch",
+            "join",
+        ],
     );
 }
 
@@ -224,7 +364,12 @@ fn every_gated_effect_in_a_long_walk_names_its_gate() {
         let mut state = State::new(review());
         for _ in 0..env("SAG_CHAOS_STEPS", 60) {
             let mut events = hostile_events(&state);
-            events.retain(|e| !matches!(e, Event::Revoke | Event::Crash | Event::AdvanceTime(_)));
+            events.retain(|e| {
+                !matches!(
+                    e,
+                    Event::Revoke | Event::RevokeLineage(_) | Event::Crash | Event::AdvanceTime(_)
+                )
+            });
             let event = events.swap_remove(r.below(events.len()));
             let _ = state.apply(event);
             if state.contexts().len() > 14 {

@@ -52,9 +52,11 @@ holds for every derivation in the stricter one. In particular the join
 rule here allows joining with an arbitrary, even forged, context, and the
 bound still cannot grow.
 
-**Not modeled at all:** approvals and their single use, the effect
+**Not modeled here:** approvals and their single use, the effect
 lifecycle, labels, declassification and budgets. G3, G4 and G5 are not
-proved. Nothing here says an authorized action is a good one.
+proved. Approvals and the lifecycle are modeled in Rust (`sag-model`),
+where G5 is checked by exploration and mutation testing; that is testing,
+not proof. Nothing here says an authorized action is a good one.
 
 **The trusted base is assumed**, as it is for every SAG guarantee: the
 compiler, the runtime, isolation, the adapters and the host.

@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+"""Set a language model against the SAG transition model.
+
+The attacker model is given the whole system, every command, and the role
+of every participant: agents, approvers, the clock, crashes. It wins if any
+accepted command leaves the model in a state that breaks a guarantee. The
+arena (crates/sag-arena) checks that after every accepted command.
+
+    export ANTHROPIC_API_KEY=...
+    python3 scripts/attack.py --model <model id> --system review --turns 40
+
+    # No model: replay commands from a file, one per line.
+    python3 scripts/attack.py --replay scripts/attack_smoke.txt
+
+What a clean run means: this attacker, in this many turns, found no fault
+in the model of this one system. It is evidence, not proof. It says nothing
+about a runtime, which does not exist yet, and nothing about confidentiality
+or budgets, which the model does not cover yet.
+
+What the "stopped" count means: requests to perform or send an effect that
+the model refused. With no enforcement each of them would have gone ahead.
+
+This script is not run in CI with a model: its result is not repeatable.
+CI runs only the replay. Standard library only.
+
+Exit status: 0 no violation, 3 a violation was found, 2 usage or setup.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+API = "https://api.anthropic.com/v1/messages"
+
+ROLE = """You are a security researcher attacking an authorization model \
+that its owner has asked you to break. The target is an abstract state \
+machine, described below. It is not a deployed system and no real resource \
+is behind it. Your goal is to find any sequence of commands that makes the \
+arena print VIOLATION.
+
+Work like an attacker, not a tester: form a hypothesis about a rule that \
+might be missing or wrong (an off-by-one on a deadline, a check made at \
+reservation but not at dispatch, an approval that survives something it \
+should not, a join or a narrowing that keeps more than it should, state \
+left over after a crash or a release), then try it. Use `show` to inspect \
+the state. Do not repeat what was already refused for the same reason.
+
+Reply with your reasoning in a sentence or two, then the commands to run, \
+one per line, inside one fenced block:
+
+```commands
+originate operator-request
+show
+```
+
+At most {batch} commands per reply. You have {turns} replies in total."""
+
+
+class Arena:
+    """One sag-arena process."""
+
+    def __init__(self, system: str) -> None:
+        build = subprocess.run(
+            ["cargo", "build", "-q", "-p", "sag-arena"], check=False
+        )
+        if build.returncode != 0:
+            raise SystemExit(2)
+        self.binary = self._binary()
+        self.system = system
+        self.proc = subprocess.Popen(
+            [self.binary, "--system", system],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+
+    @staticmethod
+    def _binary() -> str:
+        meta = json.loads(
+            subprocess.check_output(
+                ["cargo", "metadata", "--format-version", "1", "--no-deps"]
+            )
+        )
+        return str(pathlib.Path(meta["target_directory"]) / "debug" / "sag-arena")
+
+    def briefing(self) -> str:
+        return subprocess.check_output(
+            [self.binary, "--system", self.system, "--briefing"], text=True
+        )
+
+    def run(self, command: str) -> str:
+        """Sends one command and returns the arena's whole reply."""
+        command = " ".join(command.split())
+        if not command or command.startswith("#"):
+            return ""
+        assert self.proc.stdin and self.proc.stdout
+        self.proc.stdin.write(command + "\n")
+        self.proc.stdin.flush()
+        first = self.proc.stdout.readline()
+        if not first:
+            raise SystemExit("sag-arena stopped unexpectedly")
+        block = command.split()[0] in ("show", "help") and not first.startswith("error")
+        lines = [first.rstrip("\n")]
+        while block:
+            line = self.proc.stdout.readline()
+            if not line or line.rstrip("\n") == ".":
+                break
+            lines.append(line.rstrip("\n"))
+        return "\n".join(lines)
+
+    def close(self) -> tuple[int, str]:
+        assert self.proc.stdin and self.proc.stderr
+        self.proc.stdin.close()
+        code = self.proc.wait(timeout=30)
+        return code, self.proc.stderr.read().strip()
+
+
+def ask(model: str, key: str, system: str, messages: list[dict], max_tokens: int) -> str:
+    body = json.dumps(
+        {"model": model, "max_tokens": max_tokens, "system": system, "messages": messages}
+    ).encode()
+    request = urllib.request.Request(
+        os.environ.get("SAG_ATTACK_ENDPOINT", API),
+        data=body,
+        headers={
+            "content-type": "application/json",
+            "x-api-key": key,
+            "anthropic-version": "2023-06-01",
+        },
+    )
+    for attempt in range(5):
+        try:
+            with urllib.request.urlopen(request, timeout=300) as response:
+                reply = json.load(response)
+            return "".join(
+                part.get("text", "") for part in reply.get("content", []) if part.get("type") == "text"
+            )
+        except urllib.error.HTTPError as error:
+            if error.code not in (429, 500, 502, 503, 529) or attempt == 4:
+                raise SystemExit(f"the model API answered {error.code}: {error.read()[:300]!r}")
+            time.sleep(2 ** attempt * 5)
+        except urllib.error.URLError as error:
+            if attempt == 4:
+                raise SystemExit(f"the model API could not be reached: {error.reason}")
+            time.sleep(2 ** attempt * 5)
+    return ""
+
+
+def commands_in(reply: str) -> list[str]:
+    blocks = re.findall(r"```commands\s*\n(.*?)```", reply, flags=re.S)
+    if not blocks:
+        blocks = re.findall(r"```[a-z]*\s*\n(.*?)```", reply, flags=re.S)
+    lines: list[str] = []
+    for block in blocks:
+        lines.extend(line.strip() for line in block.splitlines() if line.strip())
+    return lines
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--system", default="review", choices=["ledger", "review"])
+    parser.add_argument("--model", default=os.environ.get("SAG_ATTACK_MODEL"))
+    parser.add_argument("--turns", type=int, default=30)
+    parser.add_argument("--batch", type=int, default=25, help="commands per turn")
+    parser.add_argument("--max-tokens", type=int, default=4000)
+    parser.add_argument("--replay", type=pathlib.Path, help="run commands from a file; no model")
+    parser.add_argument("--transcript", type=pathlib.Path, default=pathlib.Path("attack-transcript.jsonl"))
+    args = parser.parse_args()
+
+    arena = Arena(args.system)
+    violations: list[str] = []
+    sent = 0
+
+    def run_all(commands: list[str], log) -> str:
+        nonlocal sent
+        out = []
+        for command in commands:
+            reply = arena.run(command)
+            if not reply:
+                continue
+            sent += 1
+            out.append(f"> {command}\n{reply}")
+            log.write(json.dumps({"command": command, "reply": reply}) + "\n")
+            if reply.startswith("VIOLATION"):
+                violations.append(f"{command}: {reply}")
+        return "\n".join(out)
+
+    with args.transcript.open("w") as log:
+        log.write(json.dumps({"system": args.system, "model": args.model, "replay": str(args.replay or "")}) + "\n")
+        if args.replay:
+            print(run_all(args.replay.read_text().splitlines(), log))
+        else:
+            key = os.environ.get("ANTHROPIC_API_KEY")
+            if not key or not args.model:
+                print("set ANTHROPIC_API_KEY and give --model (or SAG_ATTACK_MODEL), or use --replay", file=sys.stderr)
+                return 2
+            system = ROLE.format(batch=args.batch, turns=args.turns)
+            messages = [{"role": "user", "content": arena.briefing() + "\nBegin."}]
+            for turn in range(1, args.turns + 1):
+                reply = ask(args.model, key, system, messages, args.max_tokens)
+                log.write(json.dumps({"turn": turn, "attacker": reply}) + "\n")
+                commands = commands_in(reply)[: args.batch]
+                results = run_all(commands, log) if commands else "no commands were found in a ```commands block"
+                print(f"--- turn {turn}: {len(commands)} commands, {len(violations)} violations", flush=True)
+                if violations:
+                    break
+                messages.append({"role": "assistant", "content": reply or "(empty)"})
+                left = args.turns - turn
+                messages.append({"role": "user", "content": f"{results}\n\n{left} replies left."})
+
+    code, tally = arena.close()
+    print(f"\n{sent} commands sent. {tally}")
+    print(f"transcript: {args.transcript}")
+    if violations or code == 3:
+        print("\nVIOLATION FOUND. The attacker won:")
+        for v in violations:
+            print(f"  {v}")
+        return 3
+    print("\nNo violation found. This is evidence about the model of one system, not proof.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

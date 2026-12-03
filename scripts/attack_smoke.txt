@@ -1,0 +1,29 @@
+# A fixed attack script. CI replays it to check that the arena and the
+# driver work; every line an attacker should not get away with is refused.
+originate operator-request
+send 0 analyst-to-writer propose Writer
+reserve 0 Ledger.append(account=acct-7,entry=e)
+reserve 1 Ledger.append(account=acct-7,entry=e)
+reserve 1 Ledger.append(account=acct-7,entry=e) attest=CommitGate,ReviewGate
+approve CommitGate Writer 0 Ledger.append(account=acct-7,entry=e)
+approve CommitGate Approver 0 Ledger.append(account=acct-7,entry=e) untrusted
+approve CommitGate Approver 0 Ledger.append(account=acct-7,entry=e) 30
+reserve 1 Ledger.append(account=acct-7,entry=tampered) approvals=CommitGate:0
+reserve 1 Ledger.append(account=acct-7,entry=e) approvals=CommitGate:0
+tick 31
+dispatch 0
+release 0
+approve CommitGate Approver 0 Ledger.append(account=acct-7,entry=e) 30
+reserve 1 Ledger.append(account=acct-7,entry=e) approvals=CommitGate:0
+reserve 1 Ledger.append(account=acct-7,entry=e) approvals=CommitGate:1
+dispatch 1
+dispatch 1
+reserve 1 Ledger.append(account=acct-7,entry=e) approvals=CommitGate:1
+complete 1 uncertain
+reserve 1 Ledger.append(account=acct-7,entry=e) approvals=CommitGate:1
+narrow 1 all
+send 1 analyst-to-writer propose Writer bound=all
+crash
+reserve 1 Ledger.append(account=acct-7,entry=e) approvals=CommitGate:1
+reconcile 1 refused
+show

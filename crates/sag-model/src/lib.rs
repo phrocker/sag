@@ -25,16 +25,29 @@
 //! this incarnation) is a separate, stateful question answered by
 //! [`State::is_valid`].
 //!
+//! # Approvals and the effect lifecycle
+//!
+//! An action is not performed in one step (requirement R3). `Reserve`
+//! admits it and takes hold of one approval for each gate that needs one.
+//! `Dispatch` sends it and spends those approvals. `Complete` records what
+//! the resource reported, which may be that nobody knows. `Reconcile`
+//! settles an uncertain effect. `Release` gives up a reservation.
+//!
+//! An approval names one gate, one root request and one exact action, and
+//! has a deadline. It is spent by at most one dispatched effect. An
+//! uncertain effect keeps its approval spent: uncertainty is never treated
+//! as "did not happen".
+//!
 //! # What this slice does not model yet
 //!
-//! - Gates are abstract: an invocation states which gates it claims are
-//!   satisfied. Approvals, nonces and their single use are not modeled.
-//! - There is one atomic `Invoke`. The effect lifecycle of requirement R3
-//!   (reserve, dispatch, complete, uncertain) is not modeled.
+//! - Gates that take no approval (an integrity level, say) are abstract:
+//!   the caller states that they hold. They become concrete with labels.
 //! - Labels, declassification and budgets (R4, R5) are not modeled.
+//! - Who is approving is taken as given. Establishing it is the job of
+//!   the signed artifact format and the runtime.
 //!
-//! Those arrive in later changes. Until then this crate supports claims
-//! about containment, escalation and attribution only.
+//! Until then this crate supports claims about containment, escalation,
+//! attribution and approval integrity only.
 //!
 //! `no_std + alloc`. No networking, WASM, database or credential code.
 
@@ -47,4 +60,7 @@ pub mod properties;
 mod state;
 
 pub use accept::{accept, Candidate, Reject};
-pub use state::{step, Context, ContextId, Effect, Event, LineageId, State, Via, Violation};
+pub use state::{
+    step, Approval, ApprovalId, ApprovalUse, Context, ContextId, Effect, EffectId, EffectStatus,
+    Event, LineageId, Outcome, Stamp, State, Via, Violation,
+};
