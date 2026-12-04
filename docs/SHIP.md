@@ -1,0 +1,81 @@
+# What "ready to ship" means, and where it stands
+
+Target: a first preview release, `0.1.0-preview`, of the Rust authority
+stack. Someone who is not us can declare a system, check it, sign and
+verify evidence, and put a monitor between agents and a resource, and can
+read what is guaranteed and what is not.
+
+Not the target: a production runtime, a stable format, or a finished
+language. The formats will change before 1.0.
+
+Last updated 2026-12-03.
+
+## Done
+
+| | What | Evidence |
+|---|---|---|
+| ✓ | Authority algebra (`sag-authority`) | exhaustive and randomized tests, 45 injected faults caught |
+| ✓ | Netlist and validation (`sag-ir`) | 184 injected faults caught |
+| ✓ | Canonical encoding and digest | 226 single-point variants; SHA-256 against FIPS vectors |
+| ✓ | Transition model, all six guarantees (`sag-model`) | about 128,000 explored states; mutation tested |
+| ✓ | G1, G2, G6 proved | Lean, no axioms, rebuilt in CI |
+| ✓ | Signed approvals and contexts | attacker with stolen agent keys, checked against the model |
+| ✓ | Post-quantum signatures (`sag-evidence`) | hybrid Ed25519 + ML-DSA-65; cross-checked against a second implementation |
+| ✓ | Reference monitor (`sag-runtime`) | end-to-end attacker test, 15 injected faults caught |
+| ✓ | Format written down | `docs/rfc/0002-signed-artifacts.md` |
+
+## To do before the preview
+
+| | What | Why it blocks |
+|---|---|---|
+| ☐ | A netlist can be read from a file | today a system exists only as Rust code |
+| ☐ | A command-line tool: validate, digest, verify evidence | nothing can be checked outside the test suite |
+| ☐ | The attack harness drives the monitor, not only the model | the monitor is what a deployment would run |
+| ☐ | A getting-started guide and a workspace README | nobody else can pick it up |
+| ☐ | `SECURITY.md`: what is claimed, assumed and out of scope | a security tool must say this in one place |
+| ☐ | RFC-0001 in the repository | the requirements live only in a shared document |
+| ☐ | Versions, changelog, `cargo package` dry run | release mechanics |
+
+## Needs the owner
+
+These are decisions or actions only the owner can take. None is blocking
+the work above; all block publishing.
+
+| | What |
+|---|---|
+| ☐ | Confirm MIT for the repository root (the `LICENSE` file is proposed) |
+| ☐ | Hybrid or pure post-quantum signatures; ML-DSA-65 or 87 |
+| ☐ | Run the attack harness with a frontier model (`scripts/attack.py`, needs an API key) and record the result |
+| ☐ | Reserve crate names and publish; tag the release |
+| ☐ | Delete the merged branches on GitHub (the tooling here cannot) |
+
+## Not in the preview, on purpose
+
+- **The message grammar in Rust.** SAG 1.2.3 messages are still parsed
+  only by the Java and Python implementations. The compatibility corpus
+  is in place for a Rust port.
+- **A text language for systems, and its compiler.** A netlist is data.
+- **WebAssembly guests.**
+- **Proofs of G3, G4, G5.** They are explored and mutation tested.
+- **More than one monitor per system**, and recovery after a restart.
+- **Budgets other than release counts**: spend, rate, tokens.
+
+## What a user is told is guaranteed
+
+For a valid netlist, with every key held only by its principal, the
+monitor's resource is asked only for effects that are:
+
+1. within what the request's origin was granted (G1);
+2. within what the acting principal may do, and within every bound on
+   the path to it (G2);
+3. not past a gate demanding an integrity level the principal no longer
+   has (G3);
+4. not a flow to a sink below the data's level, except through a declared
+   release within its per-request budget (G4);
+5. backed, for each approval gate, by one signed approval for that exact
+   action on that request, spent once (G5);
+6. traceable to a request its origin's principal signed (G6).
+
+G1, G2 and G6 are proved for the abstract model. Everything else is
+tested. The tie between the proofs and the Rust code is tested, not
+proved.

@@ -288,7 +288,6 @@ MUTANTS = [
  ('sag-model/src/state.rs', '                if !declared.uses_approval() {\n                    return Err(Violation::GateTakesNoApproval);', '                if false {\n                    return Err(Violation::GateTakesNoApproval);', 'approve: any gate takes approvals'),
  ('sag-model/src/state.rs', '                if !declared.approvers.contains(&approver) {', '                if false {', 'approve: anyone may approve'),
  ('sag-model/src/state.rs', '                    && !rendered_trusted\n', '                    && false\n', 'approve: untrusted render accepted'),
- ('sag-model/src/state.rs', '                if lineage.0 >= self.next_lineage {', '                if false {', 'approve: unknown lineage accepted'),
  ('sag-model/src/state.rs', '                if approvals.keys().any(|g| !gates.contains(g)) {', '                if false {', 'reserve: unneeded approvals accepted'),
  ('sag-model/src/state.rs', '                        if approvals.contains_key(g) {\n                            return Err(Violation::UnneededApproval);\n                        }\n', '', 'reserve: approval accepted at a gate that takes none'),
  ('sag-model/src/state.rs', 'let offered = approvals.get(g).ok_or(Violation::GateNotSatisfied)?;', 'let Some(offered) = approvals.get(g) else { continue };', 'reserve: approval gate passes with no approval'),
@@ -347,8 +346,6 @@ MUTANTS = [
  ('sag-model/src/state.rs', '                self.presented.insert(fingerprint);\n', '', 'approve: presentation not recorded'),
  ('sag-model/src/state.rs', '    e.bytes(&netlist.0);\n', '', 'statement: system not named'),
  ('sag-model/src/state.rs', '    e.value(gate);\n', '', 'statement: gate not named'),
- ('sag-model/src/state.rs', '    e.value(approver);\n    e.u64(lineage.0);', '    e.u64(lineage.0);', 'statement: approver not named'),
- ('sag-model/src/state.rs', '    e.u64(lineage.0);\n', '', 'statement: request not named'),
  ('sag-model/src/state.rs', '    e.value(action);\n', '', 'statement: action not named'),
  ('sag-model/src/state.rs', '    e.u64(expires);\n', '', 'statement: deadline not named'),
  ('sag-model/src/state.rs', '    e.bool(rendered_trusted);\n', '', 'statement: renderer not named'),
@@ -436,12 +433,30 @@ MUTANTS = [
  ('sag-model/src/artifact.rs', '                e.str(verb);\n', '', 'statement: verb not named'),
  ('sag-model/src/artifact.rs', '                e.u64(*nonce);\n', '', 'statement: nonce not named'),
  ('sag-model/src/artifact.rs', '                e.u8(2);\n', '                e.u8(1);\n', 'statement: attenuate tagged as continue'),
+ ('sag-model/src/state.rs', '                if self.names.values().any(|taken| *taken == name) {', '                if false {', 'originate: two requests share a name'),
+ ('sag-model/src/state.rs', '    e.bytes(&request.0);\n    e.value(action);', '    e.value(action);', 'statement: request not named'),
+ ('sag-model/src/state.rs', '                self.names.insert(root, name);\n', '                self.names.insert(root, default_request_name(&self.digest, root));\n', 'originate: the given name is ignored'),
+ ('sag-model/src/state.rs', '                    Some(asked) if asked.le(&declared.grant) => asked,', '                    Some(asked) => asked,', 'originate: a named request may exceed the grant'),
+ ('sag-runtime/src/lib.rs', '        if !signed {\n            return Err(Refused::NotTheActor);\n        }\n', '', 'monitor: anyone may act in a context'),
+ ('sag-runtime/src/lib.rs', '            .and_then(|c| self.state.netlist().netlist().principals.get(&c.principal))', '            .and_then(|_| self.state.netlist().netlist().principals.values().next())', "monitor: the request is checked against another principal's key"),
+ ('sag-runtime/src/lib.rs', '        if self.acted.contains(&fingerprint) {', '        if false {', 'monitor: a request to act may be replayed'),
+ ('sag-runtime/src/lib.rs', '        self.acted.insert(fingerprint);\n', '', 'monitor: requests to act are not recorded'),
+ ('sag-runtime/src/lib.rs', '            verifier.verify(evidence, tip, self.now())?', '            verifier.verify(evidence, tip, 0)?', 'monitor: evidence is judged against a clock at zero'),
+ ('sag-runtime/src/lib.rs', '        let ticks = now.checked_sub(self.now()).ok_or(Refused::ClockWentBack)?;', '        let ticks = now.saturating_sub(self.now());', 'monitor: a clock set backwards is ignored silently'),
+ ('sag-runtime/src/lib.rs', '        e.bytes(&self.context.0);\n', '', 'act statement: context not named'),
+ ('sag-runtime/src/lib.rs', '        e.value(&self.action);\n', '', 'act statement: action not named'),
+ ('sag-runtime/src/lib.rs', '        e.u64(self.nonce);\n', '', 'act statement: nonce not named'),
+ ('sag-runtime/src/lib.rs', '        e.bytes(&system.0);\n        e.bytes(&self.context.0);', '        e.bytes(&self.context.0);', 'act statement: system not named'),
+ ('sag-runtime/src/lib.rs', '        e.domain(ACT_DOMAIN);\n', '        e.domain(sag_model::APPROVAL_DOMAIN);\n', 'act statement: wrong domain'),
+ ('sag-runtime/src/lib.rs', '                    bound: Some(artifact.bound.clone()),\n                })?;\n            }\n            Step::Continue', '                    bound: None,\n                })?;\n            }\n            Step::Continue', 'monitor: a request is admitted at the whole grant'),
+ ('sag-runtime/src/lib.rs', '                    name: *id,', '                    name: Digest::of(&id.0),', 'monitor: a request is admitted under another name'),
+ ('sag-runtime/src/lib.rs', '        let outcome = resource.perform(&action);\n        self.state.apply(Event::Complete { effect, outcome })?;', '        let outcome = resource.perform(&action);\n        self.state.apply(Event::Complete { effect, outcome: Outcome::Succeeded })?;', "monitor: the resource's report is ignored"),
 ]
 
 
 # Test files that search large state spaces. They run last, and only for a
 # fault the quicker tests did not notice.
-SLOW = {"explore", "artifact_search"}
+SLOW = {"explore", "artifact_search", "monitor_attack"}
 
 
 def commands(crate: str) -> list[list[str]]:
@@ -466,6 +481,19 @@ def main() -> int:
     survivors: list[str] = []
     stale: list[str] = []
     ran = 0
+    # The tests must pass on the code as it is. If they do not, every fault
+    # would look caught, and this run would mean nothing.
+    crates = sorted({fname.split("/", 1)[0] for fname, *_ in MUTANTS})
+    for crate in crates:
+        if only and crate not in only:
+            continue
+        for command in commands(crate):
+            clean = subprocess.run(command, capture_output=True, text=True, check=False)
+            if clean.returncode != 0:
+                print(clean.stdout[-3000:])
+                print(clean.stderr[-3000:])
+                print(f"the tests of {crate} fail before any fault is injected: {' '.join(command)}")
+                return 1
     for fname, old, new, name in MUTANTS:
         crate = fname.split("/", 1)[0]
         if only and crate not in only:

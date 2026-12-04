@@ -1,6 +1,6 @@
 [package]
 name = "sag-runtime"
-description = "Trusted runtime: contexts, lineage, gates and adapters"
+description = "The reference monitor: admits signed evidence, holds state, and stands between agents and resources"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,4 +16,7 @@ workspace = true
 sag-authority.workspace = true
 sag-ir.workspace = true
 sag-model.workspace = true
-sag-protocol.workspace = true
+
+[dev-dependencies]
+# Real signatures in the tests. The monitor is handed its verifier.
+sag-evidence.workspace = true

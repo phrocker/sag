@@ -22,8 +22,8 @@ use sag_authority::{Action, Atom, Authority, Constraint, GateId, Privilege, Valu
 use sag_evidence::hybrid::SigningKey;
 use sag_ir::{ParamType, PrincipalId, ValidNetlist, VerifyingKey};
 use sag_model::{
-    approval_statement, properties, ApprovalId, ContextId, EffectId, Event, LineageId, Outcome,
-    State, Violation,
+    approval_statement, default_request_name, properties, ApprovalId, ContextId, EffectId, Event,
+    LineageId, Outcome, State, Violation,
 };
 
 /// What came of one line.
@@ -512,11 +512,15 @@ presents an approval on record again, word for word."
                         .clone(),
                     (None, None) => {
                         let signer = options.get("signer").copied().unwrap_or(plain[1]);
+                        let request = self
+                            .state
+                            .request_name(lineage)
+                            .unwrap_or_else(|| default_request_name(&self.state.digest(), lineage));
                         let statement = approval_statement(
                             &self.state.digest(),
                             &gate,
                             &approver,
-                            lineage,
+                            &request,
                             &action,
                             expires,
                             rendered_trusted,

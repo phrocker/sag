@@ -9,8 +9,8 @@ use sag_evidence::hybrid::SigningKey;
 use sag_ir::examples::{ledger_os, ledger_os_with_mail, ledger_os_with_review};
 use sag_ir::{ParamType, ValidNetlist, VerifyingKey};
 use sag_model::{
-    approval_statement, ApprovalId, ContextId, EffectId, Event, LineageId, Outcome, State,
-    Violation,
+    approval_statement, default_request_name, ApprovalId, ContextId, EffectId, Event, LineageId,
+    Outcome, State, Violation,
 };
 
 pub fn ledger() -> ValidNetlist {
@@ -148,7 +148,9 @@ impl Ask {
             digest,
             &self.gate,
             &self.approver,
-            self.lineage,
+            // The tests originate requests without names, so each has the
+            // default one.
+            &default_request_name(digest, self.lineage),
             &self.action,
             self.expires,
             self.seen,
@@ -540,6 +542,17 @@ pub fn hostile_events(state: &State) -> Vec<Event> {
         });
     }
 
+    // A request under a name another request already has.
+    if let Some(taken) = state.request_name(LineageId(0)) {
+        for origin in n.origins.keys() {
+            out.push(Event::OriginateNamed {
+                origin: origin.clone(),
+                lifetime: 5,
+                name: taken,
+                bound: None,
+            });
+        }
+    }
     out.push(Event::Revoke);
     for lineage in 0..=state.lineages().min(2) {
         out.push(Event::RevokeLineage(LineageId(lineage)));

@@ -113,18 +113,52 @@ SAG-APPROVAL\0
 system digest          32 bytes, length-prefixed
 gate id
 approver               principal id
-request                u64 (see open questions)
+request                32 bytes, length-prefixed: the name of the request
 action                 resource, operation, arguments
 expires                u64
 rendered trusted       bool
 nonce                  u64
 ```
 
+The request is named by the name of its origin artifact, so an approval is
+for one request wherever it is presented.
+
 An approval is accepted only if the gate takes approvals and names the
 approver, the approver's declared key verifies the signature, the deadline
 has not passed and is within the gate's maximum, and the same statement
 has not been presented before. It is spent by at most one dispatched
 effect.
+
+## 5a. Requests to act
+
+```
+SAG-ACT\0
+system digest          32 bytes, length-prefixed
+context                32 bytes, length-prefixed: the name of the context
+action                 resource, operation, arguments
+approvals              map of gate id to approval number (u64)
+nonce                  u64
+```
+
+Signed by the principal the context is at. Whoever sent a context on holds
+its evidence too; this is what stops them acting in it. A monitor accepts
+a given statement once.
+
+The approval numbers are the monitor's own, handed back when an approval
+is presented. They are not portable between monitors.
+
+## 5b. The reference monitor
+
+`sag-runtime` is the one place the pieces meet. It admits contexts from
+evidence, accepts approvals and requests to act, and calls a resource only
+for an effect the transition model admits. It holds what verification
+cannot: the clock, revocation, termination, restarts, what has been
+approved and spent, and each principal's integrity and confidentiality
+levels and release budgets.
+
+Its other entry points (move the clock, revoke, terminate, release,
+reconcile, restart, dispatch a reserved effect) are for whoever operates
+it. Each can only take authority away or record what a resource reported.
 
 ## 6. What supports this
 
@@ -136,7 +170,13 @@ Tested, not proved:
   attacker holding every agent's key, and neither the operator's nor the
   approver's, signs thousands of artifacts, and everything that verifies
   is rebuilt in the model, which accepts it with the same bound;
-- the ML-DSA half against a second, independent implementation.
+- the ML-DSA half against a second, independent implementation;
+- the monitor end to end: an attacker holding every agent's key drives it
+  for 10,000 steps with forged evidence, forged and replayed approvals and
+  requests in every context. The resource is asked for exactly what the
+  record says was sent, every property of the model holds throughout, and
+  the only gated action that ever happens is the one that was approved,
+  once.
 
 Assumed: each key is held only by its principal; Ed25519 or ML-DSA-65 is
 unforgeable; SHA-256 is collision resistant; the netlist the verifier
@@ -144,8 +184,9 @@ holds is the intended one.
 
 ## 7. Open questions
 
-1. **Approvals name a request by a model counter**, not by the name of its
-   origin artifact. They should name the artifact.
+1. **One monitor per system.** Integrity levels, confidentiality levels
+   and budgets live in the monitor and are not carried in evidence. Two
+   monitors for one system do not share them.
 2. **Agents do not hold keys.** A "principal's key" is held by whatever
    runs that principal. That runtime, and how its key is attested, is not
    specified.
@@ -158,3 +199,5 @@ holds is the intended one.
    verifier would shorten it; neither is designed.
 6. **Effects are not artifacts.** There is no signed receipt that an
    effect was dispatched or what came of it.
+7. **The monitor keeps nothing across a restart.** Every request that
+   existed is dead afterwards. A journal would let it recover.

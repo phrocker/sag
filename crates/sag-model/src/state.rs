@@ -207,6 +207,11 @@ pub const APPROVAL_DOMAIN: &[u8] = b"SAG-APPROVAL\0";
 /// this name, approve exactly this action on this root request, until this
 /// clock value, having seen it through the trusted renderer or not.
 ///
+/// The request is named by digest: the name of its signed origin where
+/// there is one (see [`crate::artifact`]), so that an approval is for one
+/// request wherever it is presented, not for whatever a runtime happens to
+/// number the same.
+///
 /// The netlist digest ties the signature to one system: it is no use under
 /// a netlist that differs in any way. The nonce lets an approver approve
 /// the same thing twice on purpose, as two statements.
@@ -215,7 +220,7 @@ pub fn approval_statement(
     netlist: &Digest,
     gate: &GateId,
     approver: &PrincipalId,
-    lineage: LineageId,
+    request: &Digest,
     action: &Action,
     expires: u64,
     rendered_trusted: bool,
@@ -226,12 +231,26 @@ pub fn approval_statement(
     e.bytes(&netlist.0);
     e.value(gate);
     e.value(approver);
-    e.u64(lineage.0);
+    e.bytes(&request.0);
     e.value(action);
     e.u64(expires);
     e.bool(rendered_trusted);
     e.u64(nonce);
     e.finish()
+}
+
+/// The bytes a default request name is derived from.
+pub const REQUEST_DOMAIN: &[u8] = b"SAG-REQUEST\0";
+
+/// The name a request gets when it is originated without one: a digest of
+/// the system and the request's number in this model. A runtime that
+/// admits signed evidence names a request by its origin artifact instead.
+pub fn default_request_name(system: &Digest, lineage: LineageId) -> Digest {
+    let mut e = Encoder::new();
+    e.domain(REQUEST_DOMAIN);
+    e.bytes(&system.0);
+    e.u64(lineage.0);
+    Digest::of(&e.finish())
 }
 
 /// Checks a signature: key, message, signature. Returns whether the
@@ -360,6 +379,19 @@ pub enum Event {
         /// What was found.
         outcome: Outcome,
     },
+    /// Start a root request under a given name, for a runtime that names
+    /// requests by their signed origin. Otherwise as `Originate`.
+    OriginateNamed {
+        /// The declared origin.
+        origin: OriginId,
+        /// Ticks until the root context expires.
+        lifetime: u64,
+        /// The request's name. No two requests may share one.
+        name: Digest,
+        /// What the request asks for, if less than the origin's whole
+        /// grant. It must be within the grant.
+        bound: Option<Authority>,
+    },
     /// Advance the revocation epoch, invalidating every existing context.
     Revoke,
     /// Revoke one root request, invalidating every context descended from
@@ -438,6 +470,8 @@ pub enum Violation {
     /// The domain holds data more confidential than the channel or the
     /// operation accepts, and no declassifier with budget left covers it.
     FlowNotAllowed,
+    /// A request with this name already exists.
+    RequestExists,
     /// The signature is not the named approver's over this statement.
     BadSignature,
     /// This signed statement has been presented before.
@@ -460,6 +494,7 @@ pub struct State {
     dispatches: u64,
     approvals: BTreeMap<ApprovalId, Approval>,
     presented: BTreeSet<Digest>,
+    names: BTreeMap<LineageId, Digest>,
     digest: Digest,
     verify: Verifier,
     next_approval: u64,
@@ -484,6 +519,7 @@ impl State {
         State {
             digest: netlist.digest(),
             presented: BTreeSet::new(),
+            names: BTreeMap::new(),
             verify: Verifier(verify),
             netlist,
             contexts: BTreeMap::new(),
@@ -544,6 +580,18 @@ impl State {
     /// effects that had been dispatched when it was.
     pub fn revoked(&self) -> &BTreeMap<LineageId, u64> {
         &self.revoked
+    }
+
+    /// The name of a root request.
+    pub fn request_name(&self, lineage: LineageId) -> Option<Digest> {
+        self.names.get(&lineage).copied()
+    }
+
+    /// The root request with a name.
+    pub fn request_named(&self, name: &Digest) -> Option<LineageId> {
+        self.names
+            .iter()
+            .find_map(|(lineage, n)| (n == name).then_some(*lineage))
     }
 
     /// The digest of the netlist, computed once when the state was made.
@@ -814,15 +862,39 @@ impl State {
 
     /// Applies an event in place. On refusal the state is unchanged.
     pub fn apply(&mut self, event: Event) -> Result<(), Violation> {
+        // A request originated without a name gets the default one.
+        let event = match event {
+            Event::Originate { origin, lifetime } => Event::OriginateNamed {
+                origin,
+                lifetime,
+                name: default_request_name(&self.digest, LineageId(self.next_lineage)),
+                bound: None,
+            },
+            other => other,
+        };
         match event {
-            Event::Originate { origin, lifetime } => {
+            Event::Originate { .. } => unreachable!("rewritten above"),
+            Event::OriginateNamed {
+                origin,
+                lifetime,
+                name,
+                bound: asked,
+            } => {
+                if self.names.values().any(|taken| *taken == name) {
+                    return Err(Violation::RequestExists);
+                }
                 let declared = self
                     .netlist
                     .netlist()
                     .origins
                     .get(&origin)
                     .ok_or(Violation::UnknownOrigin)?;
-                let (principal, bound) = (declared.entry.clone(), declared.grant.clone());
+                let principal = declared.entry.clone();
+                let bound = match asked {
+                    None => declared.grant.clone(),
+                    Some(asked) if asked.le(&declared.grant) => asked,
+                    Some(_) => return Err(Violation::Expansion),
+                };
                 let expiry = self
                     .clock
                     .checked_add(lifetime)
@@ -834,6 +906,7 @@ impl State {
                     .ok_or(Violation::Overflow)?;
                 let id = self.fresh_context()?;
                 self.next_lineage = next_lineage;
+                self.names.insert(root, name);
                 self.insert(Context {
                     id,
                     root,
@@ -1080,9 +1153,6 @@ impl State {
                 {
                     return Err(Violation::ApprovalTooLong);
                 }
-                if lineage.0 >= self.next_lineage {
-                    return Err(Violation::UnknownLineage);
-                }
                 // The approver is whoever holds the key the netlist declares
                 // for that name. Nothing else about the caller counts.
                 let key = self
@@ -1092,11 +1162,18 @@ impl State {
                     .get(&approver)
                     .and_then(|p| p.key.as_ref())
                     .ok_or(Violation::BadSignature)?;
+                // Every request has a name, so this is also the check that
+                // the request exists.
+                let request = self
+                    .names
+                    .get(&lineage)
+                    .copied()
+                    .ok_or(Violation::UnknownLineage)?;
                 let statement = approval_statement(
                     &self.digest,
                     &gate,
                     &approver,
-                    lineage,
+                    &request,
                     &action,
                     expires,
                     rendered_trusted,

@@ -102,10 +102,8 @@
 //!
 //! - The model's own contexts are records, not signed evidence. Signed
 //!   contexts are in [`artifact`], which a verifier checks without this
-//!   state; the tests hold the two to the same rules. Nothing yet stands
-//!   between an agent and a resource and uses both.
-//! - Approvals name a request by this model's counter, not by the name of
-//!   its signed origin.
+//!   state; the tests hold the two to the same rules. `sag-runtime` is
+//!   where the two meet.
 //! - Budgets other than release counts (spend, rate, tokens) are not
 //!   modeled.
 //! - Covert channels: timing, the choice of which action to take, the
@@ -128,7 +126,7 @@ mod state;
 
 pub use accept::{accept, Candidate, Reject};
 pub use state::{
-    approval_statement, step, Approval, ApprovalId, ApprovalUse, Context, ContextId, Domain,
-    Effect, EffectId, EffectStatus, Event, LineageId, Outcome, Stamp, State, Verify, Via,
-    Violation, APPROVAL_DOMAIN,
+    approval_statement, default_request_name, step, Approval, ApprovalId, ApprovalUse, Context,
+    ContextId, Domain, Effect, EffectId, EffectStatus, Event, LineageId, Outcome, Stamp, State,
+    Verify, Via, Violation, APPROVAL_DOMAIN, REQUEST_DOMAIN,
 };

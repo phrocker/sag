@@ -599,7 +599,7 @@ fn the_statement_names_every_field_and_starts_with_its_own_domain() {
     // verifying. It must only ever change on purpose.
     assert_eq!(
         sag_ir::Digest::of(statement).to_string(),
-        "1caa0fb0d4fe88c240b1493afd722b611af898c71a405b46e0b11a2141297f75"
+        "2da0cbf4f383cac81483be009692a7b81627e147261ee8081ab2550eed4a3901"
     );
 }
 
@@ -626,6 +626,89 @@ fn an_approval_signed_for_one_gate_is_no_use_at_another() {
         Err(Violation::BadSignature)
     );
     assert_eq!(s.apply(ask.with(for_commit)), Ok(()));
+}
+
+#[test]
+fn an_approval_is_for_the_request_by_name_not_by_number() {
+    // Two systems that number their requests alike. The same operator
+    // request arrives in each under its own name, as a runtime that admits
+    // signed evidence would name it.
+    let name = |n: u8| sag_ir::Digest([n; 32]);
+    let named = |s: &mut State, n: u8| {
+        s.apply(Event::OriginateNamed {
+            origin: "operator-request".into(),
+            lifetime: 100,
+            name: name(n),
+            bound: None,
+        })
+    };
+    let mut here = state(ledger());
+    named(&mut here, 1).unwrap();
+    let mut there = state(ledger());
+    named(&mut there, 2).unwrap();
+    assert_eq!(here.request_name(LineageId(0)), Some(name(1)));
+    assert_eq!(here.request_named(&name(1)), Some(LineageId(0)));
+    assert_eq!(here.request_named(&name(2)), None);
+    // A named request may ask for less than the grant, never for more.
+    let ask_for = |s: &mut State, n: u8, bound: sag_authority::Authority| {
+        s.apply(Event::OriginateNamed {
+            origin: "operator-request".into(),
+            lifetime: 100,
+            name: name(n),
+            bound: Some(bound),
+        })
+    };
+    assert_eq!(
+        ask_for(&mut there, 7, everything(&ledger())),
+        Err(Violation::Expansion)
+    );
+    assert_eq!(
+        ask_for(&mut there, 7, sag_authority::Authority::none()),
+        Ok(())
+    );
+    let narrow = *there.contexts().keys().next_back().unwrap();
+    assert!(there.context(narrow).unwrap().bound.is_empty());
+    properties::check(&there).unwrap();
+    // A second request may not take a name that is in use.
+    assert_eq!(named(&mut here, 1), Err(Violation::RequestExists));
+    assert_eq!(here.lineages(), 1);
+
+    let ask = Ask {
+        gate: "CommitGate".into(),
+        approver: "Approver".into(),
+        lineage: LineageId(0),
+        action: append("acct-7"),
+        expires: 60,
+        seen: true,
+        nonce: 1,
+    };
+    let statement = |request: &sag_ir::Digest| {
+        sag_model::approval_statement(
+            &here.digest(),
+            &ask.gate,
+            &ask.approver,
+            request,
+            &ask.action,
+            ask.expires,
+            ask.seen,
+            ask.nonce,
+        )
+    };
+    let for_one = sign("Approver", &statement(&name(1)));
+    // Both are request number 0 of the same system, and the approval is
+    // good only where the request has the name that was signed.
+    assert_eq!(
+        there.apply(ask.with(for_one.clone())),
+        Err(Violation::BadSignature)
+    );
+    assert_eq!(here.apply(ask.with(for_one)), Ok(()));
+    // Signed for the default name of request 0, it is no use for a request
+    // that was given another.
+    assert_eq!(
+        here.apply(ask.signed_by(&here, "Approver")),
+        Err(Violation::BadSignature)
+    );
+    properties::check(&here).unwrap();
 }
 
 #[test]
