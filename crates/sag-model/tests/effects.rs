@@ -1459,3 +1459,70 @@ fn what_a_long_lived_principal_reads_sticks_across_requests() {
     assert_eq!(s.integrity().len(), 4, "one writer domain, not two");
     properties::check(&s).unwrap();
 }
+
+#[test]
+fn an_action_must_be_exactly_the_call_the_operation_declares() {
+    // Found in review: a constraint speaks only of the parameters it
+    // names, so an extra argument, a missing one or one of the wrong type
+    // used to reach the resource unexamined.
+    use sag_authority::Value;
+    let mut s = state(ledger());
+    let analyst = originate(&mut s);
+    let read = |args: &[(&str, Value)]| Action {
+        resource: "Ledger".into(),
+        operation: "read".into(),
+        args: args
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect(),
+    };
+    let ok = read(&[("account", "acct-7".into())]);
+    for bad in [
+        read(&[("account", "acct-7".into()), ("drop_all", "yes".into())]),
+        read(&[("account", "acct-7".into()), ("entry", "e".into())]),
+        Action {
+            resource: "Model".into(),
+            operation: "complete".into(),
+            args: BTreeMap::new(),
+        },
+        Action {
+            resource: "Model".into(),
+            operation: "complete".into(),
+            args: [("prompt".to_string(), Value::Int(7))].into(),
+        },
+        Action {
+            resource: "Model".into(),
+            operation: "complete".into(),
+            args: [("question".to_string(), Value::from("p"))].into(),
+        },
+    ] {
+        assert_eq!(
+            reserve(&mut s, analyst, bad.clone(), &[]),
+            Err(Violation::MalformedAction),
+            "{bad:?}"
+        );
+    }
+    assert!(s.effects().is_empty());
+    assert!(reserve(&mut s, analyst, ok, &[]).is_ok());
+    // An opaque parameter takes any value, but must be there.
+    let (mut s, writer) = at_writer();
+    let entry = |value: Option<Value>| Action {
+        resource: "Ledger".into(),
+        operation: "append".into(),
+        args: [("account".to_string(), Value::from("acct-7"))]
+            .into_iter()
+            .chain(value.map(|v| ("entry".to_string(), v)))
+            .collect(),
+    };
+    assert_eq!(
+        reserve(&mut s, writer, entry(None), &["CommitGate"]),
+        Err(Violation::MalformedAction)
+    );
+    for value in [Value::Int(3), Value::from("e")] {
+        // Well-formed: what stops these is the missing approval.
+        assert_ne!(
+            reserve(&mut s, writer, entry(Some(value)), &[]),
+            Err(Violation::MalformedAction)
+        );
+    }
+}

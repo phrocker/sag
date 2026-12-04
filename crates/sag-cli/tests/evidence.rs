@@ -106,6 +106,13 @@ fn refused_because(o: &Output, why: &str) {
 fn a_request_is_signed_sent_on_and_verified() {
     let s = Scratch::new("flow");
     // The operator signs a request.
+    let file = s.file("first.sagev", &request(1, 100));
+    let report = err(&sagc(&["sign", &system(), &file, &key("operator")]));
+    assert!(report.contains("signed as Operator: originate operator-request nonce 1 at Analyst ("));
+    assert!(report.contains(
+        "    may Ledger.append WHERE account in {\"acct-7\", \"acct-9\"} VIA CommitGate\n"
+    ));
+    assert!(report.contains("    expires 100\n"));
     let first = signed(&s, &request(1, 100), "operator");
     let root = ids(&first).remove(0);
     let o = verify(&s, &first, "50");
@@ -172,20 +179,57 @@ fn what_was_not_signed_by_the_right_key_is_refused() {
     // Not signed at all.
     let o = verify(&s, &request(1, 100), "0");
     refused_because(&o, "does not carry its signer's signature");
-    // Signed by a principal of the system that is not the origin's.
+    // A principal that is not the origin's does not sign a request: the
+    // tool leaves it unsigned and says whose it is.
     for who in ["analyst", "writer", "approver"] {
-        let o = verify(&s, &signed(&s, &request(1, 100), who), "0");
-        refused_because(&o, "does not carry its signer's signature");
+        let file = s.file("r.sagev", &request(1, 100));
+        let o = sagc(&["sign", &system(), &file, &key(who)]);
+        refused_because(&o, "nothing here is unsigned and for");
+        assert!(err(&o).contains("left unsigned: originate operator-request nonce 1 at Analyst"));
+        assert!(err(&o).contains("it is for Operator to sign"));
     }
     // The writer cannot send itself the analyst's request.
     let first = signed(&s, &request(1, 100), "operator");
     let root = ids(&first).remove(0);
-    let onward = format!(
-        "{first}\nARTIFACT {{\n  CONTINUE \"{root}\" OVER analyst-to-writer DO propose;\n  AT Writer;\n  EXPIRES 90;\n}}\n"
+    let step = format!("ARTIFACT {{\n  CONTINUE \"{root}\" OVER analyst-to-writer DO propose;\n  AT Writer;\n  EXPIRES 90;\n}}\n");
+    let file = s.file("o.sagev", &format!("{first}\n{step}"));
+    let o = sagc(&["sign", &system(), &file, &key("writer")]);
+    refused_because(&o, "nothing here is unsigned and for Writer to sign");
+    assert!(err(&o).contains("it is for Analyst to sign"));
+    // A step whose parent is not in the file is nobody's to sign here.
+    let file = s.file("orphan.sagev", &format!("{}{step}", header()));
+    let o = sagc(&["sign", &system(), &file, &key("analyst")]);
+    refused_because(&o, "nothing here is unsigned and for Analyst to sign");
+    assert!(err(&o).contains("a principal this file does not show"));
+    // A narrowing is for its holder to sign, not for whoever is asked.
+    let narrowing = format!(
+        "{first}\nARTIFACT {{\n  ATTENUATE \"{root}\";\n  AT Writer;\n  EXPIRES 100;\n}}\n"
     );
-    let o = verify(&s, &signed(&s, &onward, "writer"), "0");
-    refused_because(&o, "1 of 2 artifacts refused");
-    assert!(err(&o).contains("does not carry its signer's signature"));
+    let file = s.file("n.sagev", &narrowing);
+    refused_because(
+        &sagc(&["sign", &system(), &file, &key("analyst")]),
+        "it is for Writer to sign",
+    );
+    // Signed by the writer, it is still not a narrowing of the analyst's
+    // context.
+    let o = verify(&s, &signed(&s, &narrowing, "writer"), "0");
+    refused_because(
+        &o,
+        "a narrowing or a join is at a principal other than its parent's",
+    );
+    // A signature made outside the tool with the wrong key is refused
+    // when verified.
+    let n = ledger_os().validate().unwrap();
+    let mut forged = compile_evidence(&request(1, 100)).unwrap();
+    let wrong = sag_evidence::hybrid::SigningKey::from_seeds(
+        &sag_ir::sha256(b"sag example key: Analyst"),
+        &sag_ir::sha256(b"sag example key: Analyst / ML-DSA-65"),
+    );
+    forged.artifacts[0].signature = wrong.sign(&forged.artifacts[0].statement(&n.digest()));
+    refused_because(
+        &verify(&s, &print_evidence(&forged), "0"),
+        "does not carry its signer's signature",
+    );
     // A key from outside the system signs nothing.
     let outside = s.0.join("outside.key");
     assert!(sagc(&["keygen", outside.to_str().unwrap()])
@@ -216,7 +260,6 @@ fn a_step_cannot_take_more_than_it_is_allowed() {
         ("  CONTINUE \"{root}\" OVER side-door DO propose;\n  AT Writer;\n  EXPIRES 90;", "the system declares no such channel"),
         // Narrowing may not widen, move, or change the expiry.
         ("  ATTENUATE \"{root}\";\n  AT Analyst;\n  MAY Ledger.read;\n  EXPIRES 100;", "a bound is larger than its step allows"),
-        ("  ATTENUATE \"{root}\";\n  AT Writer;\n  EXPIRES 100;", "a narrowing or a join is at a principal other than its parent's"),
         ("  ATTENUATE \"{root}\";\n  AT Analyst;\n  EXPIRES 99;", "a narrowing or a join changed the expiry"),
         ("  JOIN \"{root}\";\n  AT Analyst;\n  EXPIRES 100;", "a join of fewer than two contexts"),
     ];
@@ -245,9 +288,11 @@ fn a_step_cannot_take_more_than_it_is_allowed() {
     let elsewhere = request(1, 100).replace("AT Analyst", "AT Writer");
     let o = verify(&s, &signed(&s, &elsewhere, "operator"), "0");
     refused_because(&o, "its origin does not enter at this principal");
+    // An origin the system does not declare is nobody's to sign.
     let unknown = request(1, 100).replace("operator-request", "back-door");
-    let o = verify(&s, &signed(&s, &unknown, "operator"), "0");
-    refused_because(&o, "the system declares no such origin");
+    let file = s.file("unknown.sagev", &unknown);
+    let o = sagc(&["sign", &system(), &file, &key("operator")]);
+    refused_because(&o, "nothing here is unsigned and for Operator to sign");
 }
 
 #[test]
@@ -328,7 +373,7 @@ fn changing_signed_evidence_breaks_it() {
     let file = s.file("done.sagev", &first);
     refused_because(
         &sagc(&["sign", &system(), &file, &key("operator")]),
-        "already signed",
+        "nothing here is unsigned and for Operator to sign",
     );
     // Not evidence at all.
     let o = verify(&s, "ARTIFACT { }", "0");

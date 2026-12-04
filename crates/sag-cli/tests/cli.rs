@@ -57,6 +57,10 @@ fn the_keyed_examples_are_what_the_library_builds() {
         assert!(checked.status.success());
         assert!(out(&checked).contains("is a valid system"));
         assert!(!out(&checked).contains("no key for"));
+        assert!(
+            out(&checked).contains("sign with published example keys"),
+            "{file}"
+        );
         let formatted = sagc(&["fmt", &path]);
         assert_eq!(out(&formatted), std::fs::read_to_string(&path).unwrap());
     }
@@ -80,8 +84,10 @@ fn a_system_without_keys_is_refused_until_its_approver_has_one() {
     let line = out(&made);
     assert!(line.starts_with("key ed25519 \""));
     let keyed = source.replacen(
-        "PRINCIPAL Approver { identity external root OpsIdP; ambient none; }",
-        &format!("PRINCIPAL Approver {{ identity external root OpsIdP; {line} }}"),
+        "PRINCIPAL Approver { identity external root OpsIdP; ambient none; instance per_request; }",
+        &format!(
+            "PRINCIPAL Approver {{ identity external root OpsIdP; instance per_request; {line} }}"
+        ),
         1,
     );
     assert_ne!(keyed, source);
@@ -91,7 +97,8 @@ fn a_system_without_keys_is_refused_until_its_approver_has_one() {
     assert!(checked.status.success(), "{}", err(&checked));
     assert!(out(&checked).contains("LedgerOS version 1 is a valid system"));
     assert!(out(&checked).contains("4 principals, 2 resources, 1 gates, 1 origins, 1 channels"));
-    assert!(out(&checked).contains("3 invariants, 0 declassifiers"));
+    assert!(out(&checked).contains("records     3 invariants (not checked), 0 declassifiers"));
+    assert!(!out(&checked).contains("WARNING"));
     assert!(out(&checked).contains("no key for Analyst, Operator, Writer;"));
 
     // The key line can be had again, and is the same.
@@ -202,4 +209,23 @@ fn misuse_is_told_apart_from_refusal() {
     assert!(v.status.success());
     assert_eq!(out(&v), format!("sagc {}\n", env!("CARGO_PKG_VERSION")));
     assert!(out(&sagc(&["--help"])).contains("sagc keygen SECRET_FILE"));
+}
+
+#[test]
+fn a_full_disk_is_a_refusal_and_not_a_crash() {
+    if !std::path::Path::new("/dev/full").exists() {
+        return;
+    }
+    let o = Command::new(env!("CARGO_BIN_EXE_sagc"))
+        .args(["digest", &example("ledger_os.keyed.sag")])
+        .stdout(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap(),
+        )
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err(&o).contains("standard output"));
 }

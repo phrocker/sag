@@ -93,8 +93,8 @@ pub fn print(n: &Netlist) -> String {
                 let _ = writeln!(out, "  identity external root {root};");
             }
         }
-        if p.instance == Instance::LongLived {
-            out.push_str("  instance long_lived;\n");
+        if p.instance == Instance::PerRequest {
+            out.push_str("  instance per_request;\n");
         }
         if let Some(VerifyingKey::Ed25519MlDsa65 { ed25519, ml_dsa_65 }) = &p.key {
             let _ = writeln!(

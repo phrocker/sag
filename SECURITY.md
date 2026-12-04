@@ -31,7 +31,8 @@ its resource only for effects that are:
 
 The attacker these are meant to hold against controls every agent
 completely, including its signing key: it can sign any message an agent
-could sign. A prompt injection is a special case. The attacker does not
+could sign. A prompt injection is a special case. (For what an agent can
+carry in its own memory from one request to the next, see assumption 6.) The attacker does not
 hold the keys of origins or approvers it is not, and does not control the
 monitor.
 
@@ -40,9 +41,9 @@ monitor.
 | Claim | Evidence | Not established |
 |---|---|---|
 | G1, G2, G6 hold in the abstract model | proved in Lean 4, no axioms, rebuilt in CI (`formal/`) | that the Rust code is that model |
-| G3, G4, G5 hold in the Rust model | exhaustive and random exploration of about 128,000 states; an independent replay of every run; several hundred injected faults, each of which must be caught | a proof |
+| G3, G4, G5 hold in the Rust model | exhaustive and random exploration of about 128,000 states; an independent replay of every run; about 170 faults injected into the model, each of which the tests must catch | a proof |
 | The Rust model matches the proofs | the same properties checked on the Rust model's runs | a mechanical link |
-| The monitor enforces the model | an attacker holding every agent key takes 10,000 random steps; the only effect that ever happens is the approved one, once | a proof; anything outside the modelled interface |
+| The monitor enforces the model | an attacker holding every agent key takes 10,000 random steps; the only append that ever happens is the approved one, once | a proof; anything outside the modelled interface |
 | Signed evidence means what it says | a separately written verifier; every accepted artifact is replayed on the model and must be accepted there with the same bound | |
 | Signatures | hybrid Ed25519 + ML-DSA-65 (FIPS 204), both halves required; RustCrypto implementations, cross-checked against a second ML-DSA implementation | side-channel resistance of those libraries; they are not ours and the ML-DSA crate is young |
 
@@ -71,10 +72,25 @@ on a path nobody thought to explore, can be there.
 5. **The resource does what it reports.** If it performs an action and
    reports failure, the model's books are wrong. An outcome it is unsure
    of should be reported as uncertain.
-6. **The system file says what you mean.** Validation catches a system
+6. **A `per_request` principal really is made afresh for each request.**
+   Injection containment and bounded release track what a principal has
+   read. For a principal declared `instance per_request` they track it
+   per request, on the understanding that whatever hosts the agent gives
+   it no memory and no side channel from one request to the next. If
+   that is not so, an agent can read secret or untrusted data on one
+   request and act on it in another, and G3 and G4 do not hold for it.
+   A principal is `long_lived` unless the system says otherwise, and for
+   a `long_lived` principal the levels carry across requests. Agents on
+   different principals that share memory outside the system are outside
+   what is modelled in the same way.
+7. **An approver is someone the attacker has not taken over.** Validation
+   refuses an approver that can itself invoke what its gate guards. It
+   cannot tell whether the approver is a person or another agent.
+8. **The system file says what you mean.** Validation catches a system
    that is malformed. It does not catch one that grants too much.
    `INVARIANT` lines are recorded, not yet checked.
-7. **Labels on operations are right.** Injection containment and bounded
+9. **Labels on operations are right.** An operation with no `YIELDS` is
+   taken to return public, trusted data. Injection containment and bounded
    release work from what each operation is declared to yield and accept.
 
 ## What is not covered
@@ -91,8 +107,12 @@ on a path nobody thought to explore, can be there.
 - **The approver's judgement.** G5 says an approval is for one exact
   action and was signed by the approver. It does not say the approver
   read it. The `rendered_trusted` flag is a claim the approver signs.
-- **Look-alike text.** Hidden and reordering characters are refused in
-  system files; letters that merely look alike inside strings are not.
+- **Look-alike text.** System and evidence files may hold printable
+  ASCII and, in strings and comments, letters and digits of other
+  scripts; everything else is refused, including every invisible,
+  blank, combining or reordering character we know of. Letters of
+  different scripts that merely look alike (a Cyrillic `а`) are not
+  told apart. Keep names and strings ASCII if that matters to you.
 - **The Java and Python libraries, the demos and the benchmarks.**
 
 ## Dependencies that matter

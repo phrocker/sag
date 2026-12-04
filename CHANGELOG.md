@@ -39,5 +39,6 @@ The first preview. Formats and interfaces will change before 1.0.
 
 See `SECURITY.md`. The ones that most affect use: one monitor per
 system; no journal, so a monitor must not be replaced while anything
-signed before is live; invariants are recorded and not yet checked; no
-independent audit.
+signed before is live; invariants are recorded and not yet checked; G3
+and G4 for a `per_request` principal rest on the agent having no memory
+between requests; no independent audit.

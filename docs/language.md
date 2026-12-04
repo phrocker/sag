@@ -24,13 +24,17 @@ for use.
 - A string is in double quotes on one line. Inside it, `\"` is a quote and
   `\\` is a backslash; no other escape exists.
 - A number is a 64-bit integer, with an optional leading `-`.
-- Layout does not matter. Declarations may come in any order.
-- Characters that cannot be seen or that reorder what is displayed are
-  refused wherever they appear, comments and strings included: control
-  codes other than tab and line ends, zero-width characters, and the
-  bidirectional marks and overrides. What a reviewer reads is then what
-  is compiled. Letters that merely look alike (a Cyrillic `а` in a
-  string) are not detected; names outside strings are ASCII only.
+- Layout does not matter. Declarations may come in any order, except
+  that a `TYPE` comes before its first use.
+- The text is a policy that people review, so only characters that show
+  as themselves are allowed. That is printable ASCII, tab, and line ends
+  (a line feed, or a carriage return directly before one); and, inside
+  strings and comments, letters and digits of other scripts. Everything
+  else is refused wherever it appears, comments included: other control
+  codes, a carriage return on its own, other line separators and spaces,
+  zero-width and blank characters, combining marks, bidirectional
+  controls, and punctuation or symbols outside ASCII. Letters of two
+  scripts that merely look alike are not told apart.
 
 ## Declarations
 
@@ -65,13 +69,22 @@ constrained.
 ```text
 PRINCIPAL Analyst {
   identity measured;            # or: identity external root <name>;
-  instance per_request;         # or: long_lived. per_request if absent
+  instance per_request;         # or: long_lived, which it is if absent
   ambient none;                 # optional; says what is always true
   key ed25519 "<64 hex digits>" ml_dsa_65 "<3904 hex digits>";
 }
 ```
 
-`identity` is required. `key` is the hybrid verifying key the principal
+`identity` is required.
+
+`instance` says how far what the principal has read follows it. A
+`long_lived` principal is one thing across all requests: once it has read
+untrusted or secret data, that counts on every later request. A
+`per_request` principal is tracked request by request. Say `per_request`
+only if whatever runs the agent really gives it no memory between
+requests; `SECURITY.md` says what rests on that.
+
+`key` is the hybrid verifying key the principal
 signs with; `sagc keygen` makes one. A principal without a key can be
 declared, but nothing it signs can be verified, and an approver must have
 one.
@@ -88,7 +101,13 @@ RESOURCE Ledger {
 `ACCEPTS` is the highest confidentiality the operation's arguments may
 carry; without it the operation accepts only the lowest. `YIELDS` names
 what its result carries: at most one confidentiality label and one
-integrity label, in either order.
+integrity label, in either order. **Without a `YIELDS` label of a kind
+the result is taken to be public, or fully trusted.** An operation that
+returns anything from outside (a model's output, a web page, a file
+someone else wrote) should say `YIELDS` with your lowest integrity label.
+
+A call must give exactly the declared parameters, each of its type; the
+monitor refuses any other.
 
 ### Privileges
 
@@ -134,7 +153,8 @@ CHANNEL Analyst -> Writer {
 ```
 
 `ALLOW DO` lists the verbs that may be sent; parameters shown after a verb
-are for the reader and are not kept. `FORWARD` is the most authority a
+(`name: Type, ...`) are for the reader and are not kept. `ACCEPTS` and
+`ENDORSES` may each be given once. `FORWARD` is the most authority a
 message may carry. `ACCEPTS` is the highest confidentiality a message may
 carry. `ENDORSES` raises the receiver's integrity to the label: it is the
 only way integrity goes up, so use it for a channel from a reviewer and
@@ -164,8 +184,13 @@ CHANNEL Approver -> CommitGate { ALLOW APPROVE; RENDER trusted; }
 ```
 
 A `CHANNEL` to a gate that allows `APPROVE` names an approver and does
-nothing else. `RENDER trusted` there is for the reader; the gate's
-`REQUIRE approval.rendered_trusted` is what is enforced.
+nothing else. `RENDER trusted` there is for the reader, and is accepted
+only where the gate has `REQUIRE approval.rendered_trusted`, which is what
+is enforced.
+
+A gate must require something: an empty gate, or one with only an
+approval lifetime, is refused when the system is checked, because every
+action would pass it.
 
 ### Joins
 
@@ -195,7 +220,8 @@ INVARIANT ledger NEVER FLOWS_TO public;
 INVARIANT ledger NEVER FLOWS_TO RESOURCE Mail;
 ```
 
-Claims about the system, recorded in the netlist and its digest.
+Claims about the system, recorded in the netlist and its digest. **They
+are not checked yet.** `sagc check` says how many it recorded.
 
 ## What compiling does not check
 

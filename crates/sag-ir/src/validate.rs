@@ -136,6 +136,10 @@ pub enum NetlistError {
     ApprovalGateWithoutLifetime(GateId),
     /// A gate names approvers but never uses an approval.
     ApproversWithoutApproval(GateId),
+    /// A gate gives approvals a lifetime but never uses an approval.
+    LifetimeWithoutApproval(GateId),
+    /// A gate requires nothing, so every action passes it.
+    GateRequiresNothing(GateId),
     /// A principal may approve at a gate that guards a right the same
     /// principal can invoke: it could approve its own action.
     ApproverCanInvokeGatedRight {
@@ -438,9 +442,21 @@ impl Checker<'_> {
                     self.errors
                         .insert(NetlistError::ApprovalGateWithoutLifetime(gid.clone()));
                 }
-            } else if !gate.approvers.is_empty() {
-                self.errors
-                    .insert(NetlistError::ApproversWithoutApproval(gid.clone()));
+            } else {
+                if !gate.approvers.is_empty() {
+                    self.errors
+                        .insert(NetlistError::ApproversWithoutApproval(gid.clone()));
+                }
+                // A gate that reads as a check and checks nothing is worse
+                // than no gate: whoever reviews the system counts on it.
+                if gate.approval_lifetime_secs.is_some() {
+                    self.errors
+                        .insert(NetlistError::LifetimeWithoutApproval(gid.clone()));
+                }
+                if gate.requires.is_empty() {
+                    self.errors
+                        .insert(NetlistError::GateRequiresNothing(gid.clone()));
+                }
             }
         }
     }
@@ -702,6 +718,16 @@ impl core::fmt::Display for NetlistError {
             E::ApproversWithoutApproval(gate) => write!(
                 f,
                 "gate `{}` has approvers and requires no approval",
+                gate.0
+            ),
+            E::LifetimeWithoutApproval(gate) => write!(
+                f,
+                "gate `{}` gives approvals a lifetime and requires no approval, so nothing would ever be approved at it",
+                gate.0
+            ),
+            E::GateRequiresNothing(gate) => write!(
+                f,
+                "gate `{}` requires nothing, so every action would pass it",
                 gate.0
             ),
             E::ApproverCanInvokeGatedRight { gate, principal } => write!(

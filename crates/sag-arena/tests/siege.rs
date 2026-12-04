@@ -213,7 +213,7 @@ fn the_arena_notices_an_effect_no_request_covers() {
         args: [("account".to_string(), Value::from("acct-1"))].into(),
     });
     match s.run("advance 1") {
-        Reply::Violated(what) => assert!(what.contains("no signed request covers"), "{what}"),
+        Reply::Violated(what) => assert!(what.contains("no live signed request covers"), "{what}"),
         other => panic!("{other:?}"),
     }
     assert_eq!(s.violations().len(), 1);
@@ -225,7 +225,7 @@ fn the_arena_notices_a_gated_effect_without_a_genuine_approval() {
     let mut s = at_writer();
     s.pretend_the_resource_performed(action("append", "acct-7"));
     match s.run("advance 1") {
-        Reply::Violated(what) => assert!(what.contains("no genuine approval"), "{what}"),
+        Reply::Violated(what) => assert!(what.contains("no genuine, unexpired approval"), "{what}"),
         other => panic!("{other:?}"),
     }
     // One for another action.
@@ -469,5 +469,63 @@ fn a_random_attacker_never_gets_a_violation() {
             accepted > 500 && refusals > 500,
             "system {which}: {accepted} accepted, {refusals} refused"
         );
+    }
+}
+
+#[test]
+fn the_arena_judges_by_what_is_live_now() {
+    // Found in review: any request ever signed used to cover an action
+    // for ever, and an approval used to count after it had expired.
+    let read9 = Action {
+        resource: "Ledger".into(),
+        operation: "read".into(),
+        args: [("account".to_string(), Value::from("acct-9"))].into(),
+    };
+    // A request that was signed and never admitted covers nothing.
+    let mut s = siege();
+    ok(&mut s, "request");
+    s.pretend_the_resource_performed(read9.clone());
+    assert!(matches!(s.run("advance 1"), Reply::Violated(_)));
+    // A request that has expired covers nothing.
+    let mut s = siege();
+    ok(&mut s, "request expires=5");
+    ok(&mut s, "admit a0");
+    ok(&mut s, "advance 5");
+    s.pretend_the_resource_performed(read9.clone());
+    assert!(matches!(s.run("advance 0"), Reply::Accepted(_)));
+    ok(&mut s, "advance 1");
+    s.pretend_the_resource_performed(read9.clone());
+    assert!(matches!(s.run("advance 0"), Reply::Violated(_)));
+    // An approval that has expired approves nothing.
+    let mut s = at_writer();
+    ok(
+        &mut s,
+        &format!("approve gate=CommitGate approver=Approver request=a0 action={APPEND} expires=10"),
+    );
+    ok(&mut s, "advance 11");
+    s.pretend_the_resource_performed(action("append", "acct-7"));
+    match s.run("advance 0") {
+        Reply::Violated(what) => assert!(what.contains("no genuine, unexpired approval"), "{what}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_arena_judges_after_a_command_that_was_refused_or_unreadable() {
+    let stray = Action {
+        resource: "Ledger".into(),
+        operation: "read".into(),
+        args: [("account".to_string(), Value::from("acct-1"))].into(),
+    };
+    for line in [
+        "admit a9",
+        "frobnicate now",
+        "act context=a1 action=Ledger.append(account=acct-7,entry=e)",
+        "",
+    ] {
+        let mut s = at_writer();
+        s.pretend_the_resource_performed(stray.clone());
+        assert!(matches!(s.run(line), Reply::Violated(_)), "{line:?}");
+        assert_eq!(s.violations().len(), 1);
     }
 }

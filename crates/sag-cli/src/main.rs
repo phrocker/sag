@@ -127,7 +127,7 @@ fn check(path: &str) -> Result<String, Failure> {
     );
     let _ = writeln!(
         out,
-        "  checks      {} invariants, {} declassifiers",
+        "  records     {} invariants (not checked), {} declassifiers",
         n.invariants.len(),
         n.declassifiers.len()
     );
@@ -137,6 +137,24 @@ fn check(path: &str) -> Result<String, Failure> {
         .filter(|(_, p)| p.key.is_none())
         .map(|(id, _)| id.0.as_str())
         .collect();
+    let example: Vec<&str> = n
+        .principals
+        .iter()
+        .filter(|(_, p)| {
+            p.key.is_some()
+                && sag_ir::examples::EXAMPLE_PRINCIPALS
+                    .iter()
+                    .any(|name| sag_ir::examples::example_key(name) == p.key)
+        })
+        .map(|(id, _)| id.0.as_str())
+        .collect();
+    if !example.is_empty() {
+        let _ = writeln!(
+            out,
+            "  WARNING     {} sign with published example keys, which anyone can make; this system protects nothing",
+            example.join(", ")
+        );
+    }
     if !keyless.is_empty() {
         let _ = writeln!(
             out,
@@ -241,20 +259,52 @@ fn sign(system_path: &str, evidence_path: &str, secret_path: &str) -> Result<Str
         )));
     };
     let system = valid.digest();
+    // Who would have to sign each artifact, as far as this file shows.
+    let holders: std::collections::BTreeMap<_, _> = file
+        .artifacts
+        .iter()
+        .map(|a| (a.id(&system), a.principal.clone()))
+        .collect();
     let mut signed = 0;
     for a in file.artifacts.iter_mut().filter(|a| a.signature.is_empty()) {
+        let id = a.id(&system);
+        let due = match &a.step {
+            Step::Originate { origin, .. } => {
+                netlist.origins.get(origin).map(|o| o.principal.clone())
+            }
+            Step::Continue { parent, .. } => holders.get(parent).cloned(),
+            Step::Attenuate { .. } | Step::Join { .. } => Some(a.principal.clone()),
+        };
+        // A key signs only what its principal is the one to sign. Anything
+        // else would be refused when verified, and a signature on it is a
+        // signature given away.
+        if due.as_ref().map(|p| p.0.as_str()) != Some(signer.as_str()) {
+            eprintln!(
+                "left unsigned: {} at {} ({id}); it is for {} to sign",
+                step(&a.step),
+                a.principal.0,
+                due.map_or("a principal this file does not show".to_string(), |p| p.0)
+            );
+            continue;
+        }
         a.signature = key.sign(&a.statement(&system));
         signed += 1;
         eprintln!(
-            "signed as {signer}: {} at {} ({})",
+            "signed as {signer}: {} at {} ({id})",
             step(&a.step),
-            a.principal.0,
-            a.id(&system)
+            a.principal.0
         );
+        for p in a.bound.privileges() {
+            eprintln!("    may {}", print_privilege(p));
+        }
+        if a.bound.privileges().next().is_none() {
+            eprintln!("    may nothing");
+        }
+        eprintln!("    expires {}", a.expiry);
     }
     if signed == 0 {
         return Err(refused(format!(
-            "{evidence_path}: every artifact here is already signed"
+            "{evidence_path}: nothing here is unsigned and for {signer} to sign"
         )));
     }
     let text = print_evidence(&file);
@@ -361,10 +411,13 @@ fn run(args: &[String]) -> Result<String, Failure> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
-        Ok(out) => {
-            print!("{out}");
-            ExitCode::SUCCESS
-        }
+        Ok(out) => match std::io::Write::write_all(&mut std::io::stdout(), out.as_bytes()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("standard output: {e}");
+                ExitCode::from(1)
+            }
+        },
         Err(failure) => {
             eprintln!("{}", failure.message);
             ExitCode::from(failure.status)

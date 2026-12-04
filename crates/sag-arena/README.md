@@ -86,7 +86,15 @@ model, everything the resource was asked to do must be covered by a
 request the operator signed and, where every grant gates it, matched one
 for one by an approval the approver really signed for that exact action.
 The second check is deliberately crude and independent: it would catch a
-monitor and a model that were wrong in the same way.
+monitor and a model that were wrong in the same way. It runs after every
+line, whatever came of the line. What it knows: which requests the
+operator signed, whether the monitor admitted them and whether they have
+expired; which approvals the approver signed, for what action, and
+whether they have expired; and whether the system's grants or bindings
+put an approval gate on an action. What it does not know: which request
+or principal an effect was performed for, gates that apply only because
+of what a principal has read (releases), and whether a request to act was
+replayed. Those rest on the first check and on the tests of the monitor.
 
 The approver here approves anything, so "the attacker got an approved
 action performed" is not a win. What the attacker must not get is an

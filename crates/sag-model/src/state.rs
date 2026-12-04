@@ -5,11 +5,11 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use sag_authority::{Action, Authority, GateId};
+use sag_authority::{Action, Authority, GateId, Value};
 use sag_ir::encode::Encoder;
 use sag_ir::{
     ChannelId, DeclassifierId, DeclassifierKind, Digest, Gate, GatePredicate, Instance, OriginId,
-    PrincipalId, Sink, ValidNetlist, VerifyingKey,
+    ParamType, PrincipalId, Sink, ValidNetlist, VerifyingKey,
 };
 
 use crate::accept::{accept, Candidate, Reject};
@@ -433,6 +433,9 @@ pub enum Violation {
     /// The action is outside the lineage's bound or the principal's
     /// capabilities.
     NotAdmissible,
+    /// The action does not give exactly the operation's declared
+    /// parameters, each of its declared type.
+    MalformedAction,
     /// The action is admissible but a required gate is not satisfied.
     GateNotSatisfied,
     /// The netlist declares no such gate.
@@ -705,6 +708,28 @@ impl State {
             .confidentiality
             .len()
             .saturating_sub(1)
+    }
+
+    /// Whether an action gives exactly the declared parameters of its
+    /// operation, each of the declared type. An opaque parameter takes any
+    /// value.
+    fn well_formed(&self, action: &Action) -> bool {
+        let declared = self
+            .netlist
+            .netlist()
+            .resources
+            .get(&action.resource)
+            .and_then(|r| r.operations.get(&action.operation));
+        let Some(op) = declared else { return false };
+        op.params.len() == action.args.len()
+            && op.params.iter().all(|(name, ty)| {
+                matches!(
+                    (ty, action.args.get(name)),
+                    (ParamType::Int, Some(Value::Int(_)))
+                        | (ParamType::Str, Some(Value::Str(_)))
+                        | (ParamType::Opaque, Some(_))
+                )
+            })
     }
 
     /// The level a sink accepts: the position of its label, or the lowest
@@ -1221,6 +1246,14 @@ impl State {
                 let capabilities = self.netlist.invoke(&c.principal);
                 let mut gates = Authority::admissible(&c.bound, &capabilities, &action)
                     .ok_or(Violation::NotAdmissible)?;
+                // The action must be a call the operation can take: exactly
+                // its declared parameters, each of its declared type. A
+                // constraint speaks only of the parameters it names, so
+                // without this an argument nobody declared, or one of the
+                // wrong type, would reach the resource unexamined.
+                if !self.well_formed(&action) {
+                    return Err(Violation::MalformedAction);
+                }
                 // The action's arguments go to the operation. If the domain
                 // holds more than the operation accepts, this is a release.
                 // A release that takes an approval adds its gate.

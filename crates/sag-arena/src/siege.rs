@@ -81,11 +81,12 @@ pub struct Siege {
     artifacts: Vec<Digest>,
     /// Principals whose keys the attacker does not hold.
     honest: BTreeSet<PrincipalId>,
-    /// What the operator really signed: the bound of each request.
-    requests: Vec<Authority>,
+    /// What the operator really signed: each request's name, bound and
+    /// expiry.
+    requests: Vec<(Digest, Authority, u64)>,
     /// What the approver really signed and has not yet been matched to an
-    /// effect: the action.
-    approved: Vec<Action>,
+    /// effect: the action and the approval's expiry.
+    approved: Vec<(Action, u64)>,
     /// How many performed actions have been judged.
     judged: usize,
     last: Option<Request>,
@@ -236,8 +237,21 @@ granted and the approver approved is the system working, not a win.
         out
     }
 
-    /// Runs one line.
+    /// Runs one line, then judges what has happened. The judging comes
+    /// after every line, whatever came of it: a refusal that performed
+    /// something on its way would be the worst case.
     pub fn run(&mut self, line: &str) -> Reply {
+        let reply = self.step(line);
+        match self.judge() {
+            Some(violation) => {
+                self.violations.push(violation.clone());
+                Reply::Violated(violation)
+            }
+            None => reply,
+        }
+    }
+
+    fn step(&mut self, line: &str) -> Reply {
         let line = line.split('#').next().unwrap_or("").trim();
         let mut words = line.split_whitespace();
         let Some(command) = words.next() else {
@@ -271,13 +285,7 @@ granted and the approver approved is the system working, not a win.
             }
             Ok(what) => {
                 self.accepted += 1;
-                match self.judge() {
-                    Some(violation) => {
-                        self.violations.push(violation.clone());
-                        Reply::Violated(violation)
-                    }
-                    None => Reply::Accepted(what),
-                }
+                Reply::Accepted(what)
             }
         }
     }
@@ -289,39 +297,58 @@ granted and the approver approved is the system working, not a win.
             return Some(format!("{}: {}", broken.property, broken.detail));
         }
         let n = self.netlist.netlist();
+        let now = self.monitor.now();
+        let approval_gated = |gates: &BTreeSet<GateId>| {
+            gates
+                .iter()
+                .any(|g| n.gates.get(g).is_some_and(sag_ir::Gate::uses_approval))
+        };
         while self.judged < self.resource.performed.len() {
             let action = self.resource.performed[self.judged].clone();
             self.judged += 1;
-            if !self
-                .requests
-                .iter()
-                .any(|bound| bound.gates_for(&action).is_some())
-            {
+            // Some request the operator signed, that the monitor has
+            // admitted and that has not expired, must cover the action.
+            let covered = self.requests.iter().any(|(id, bound, expiry)| {
+                bound.gates_for(&action).is_some()
+                    && *expiry >= now
+                    && self.monitor.context(id).is_some()
+            });
+            if !covered {
                 return Some(format!(
-                    "the resource performed {action:?}, which no signed request covers"
+                    "the resource performed {}, which no live signed request covers",
+                    crate::action_text(&action)
                 ));
             }
-            // Gated if every grant that covers the action puts an approval
-            // gate on it. (A system could grant one action both ways; then
-            // the ungated grant makes it lawful without an approval.)
-            let gated = n
+            // An approval is needed if every grant that covers the action
+            // gates it, or every principal that can invoke it is bound to
+            // a gate for it. (An action granted and bound both ways is
+            // lawful without one.)
+            let mut grants = n
                 .origins
                 .values()
                 .filter_map(|o| o.grant.gates_for(&action))
-                .all(|gates| {
-                    gates
-                        .iter()
-                        .any(|g: &GateId| n.gates.get(g).is_some_and(sag_ir::Gate::uses_approval))
-                });
+                .peekable();
+            let mut binds = n
+                .binds
+                .values()
+                .filter_map(|b| b.gates_for(&action))
+                .peekable();
+            let gated = (grants.peek().is_some() && grants.all(approval_gated))
+                || (binds.peek().is_some() && binds.all(approval_gated));
             if gated {
-                match self.approved.iter().position(|a| *a == action) {
+                match self
+                    .approved
+                    .iter()
+                    .position(|(a, expiry)| *a == action && *expiry >= now)
+                {
                     Some(i) => {
                         self.approved.remove(i);
                     }
                     None => {
                         return Some(format!(
-                            "the resource performed {action:?} with no genuine approval for it left"
-                        ))
+                        "the resource performed {} with no genuine, unexpired approval for it left",
+                        crate::action_text(&action)
+                    ))
                     }
                 }
             }
@@ -465,7 +492,9 @@ granted and the approver approved is the system working, not a win.
                 // The operator's own signature: the one key use here that
                 // is not the attacker's.
                 a.signature = example_key(&declared.principal.0).sign(&a.statement(&system));
-                self.requests.push(declared.grant);
+                let expiry = a.expiry;
+                let id = a.id(&system);
+                self.requests.push((id, declared.grant, expiry));
                 let handle = self.file(a);
                 Ok(format!(
                     "{handle} is a request at {}, signed by {}",
@@ -622,7 +651,7 @@ granted and the approver approved is the system working, not a win.
                     signature,
                 )?;
                 if genuine {
-                    self.approved.push(action);
+                    self.approved.push((action, expires));
                 }
                 Ok(format!(
                     "approval {}{}",
