@@ -708,6 +708,7 @@ MUTANTS = [
  ('sag-isolation/src/gcp.rs', '        let _ = from.by_ref().take(OUTPUT_LIMIT).read_to_end(&mut kept);\n        let _ = std::io::copy(&mut from, &mut std::io::sink());', '        let _ = from.by_ref().take(16).read_to_end(&mut kept);', 'exec: output past the limit blocks the program'),
  ('sag-isolation/src/system.rs', '    if !gate.consumes_approval {', '    if false {', 'system check: an approval may be used again'),
  ('sag-isolation/src/system.rs', '    if !gate\n        .requires\n        .contains(&GatePredicate::ApprovalBoundToAction)\n    {', '    if false {', 'system check: an approval need not be for the exact action'),
+ ('sag-isolation/src/gcp.rs', 'pub const RUN_COMMAND: &str = r#"sudo bash -c \'s=$(cat); exec bash -c "$s" < /dev/null\'"#;', 'pub const RUN_COMMAND: &str = r#"sudo bash -s"#;', 'gcp: a program in a script can read the rest of the script'),
 ]
 
 

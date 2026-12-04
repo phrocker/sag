@@ -50,6 +50,9 @@ pub trait Exec {
 /// in base64.
 pub const OUTPUT_LIMIT: u64 = 128 * 1024 * 1024;
 
+/// The command a machine is given to run a script sent on standard input.
+pub const RUN_COMMAND: &str = r#"sudo bash -c 's=$(cat); exec bash -c "$s" < /dev/null'"#;
+
 /// Runs programs on this machine.
 pub struct SystemExec;
 
@@ -473,14 +476,11 @@ impl<E: Exec> Cloud for Gcloud<E> {
         timeout: Duration,
     ) -> Result<Output, CloudError> {
         // The script goes in on standard input, so nothing in it has to
-        // survive being quoted.
-        self.ssh(
-            instance,
-            placement,
-            "sudo bash -s",
-            script.as_bytes(),
-            timeout,
-        )
+        // survive being quoted. It is read whole before any of it runs,
+        // and then runs with no input: otherwise a program the script
+        // starts could read the rest of the script as its own input, and
+        // the lines after it would never run.
+        self.ssh(instance, placement, RUN_COMMAND, script.as_bytes(), timeout)
     }
 
     fn upload(

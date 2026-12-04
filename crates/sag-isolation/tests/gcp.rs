@@ -185,7 +185,7 @@ fn commands_reach_the_machine_through_the_tunnel_with_the_script_on_standard_inp
     let (argv, stdin) = g.exec().ran.last().unwrap().clone();
     assert_eq!(
         argv.join(" "),
-        "gcloud compute ssh vm --zone=us-central1-b --tunnel-through-iap --command=sudo bash -s --project=my-project --quiet"
+        "gcloud compute ssh vm --zone=us-central1-b --tunnel-through-iap --command=sudo bash -c 's=$(cat); exec bash -c \"$s\" < /dev/null' --project=my-project --quiet"
     );
     assert_eq!(
         stdin, b"echo 'hi' \"$X\"\n",
@@ -975,4 +975,27 @@ fn commands_on_this_machine_are_run_with_their_input_and_their_output_kept() {
             Duration::from_secs(1)
         )
         .is_ok_and(|o| !o.succeeded()));
+}
+
+#[test]
+fn a_script_runs_whole_even_when_a_program_in_it_reads_its_input() {
+    use sag_isolation::gcp::{SystemExec, RUN_COMMAND};
+    // The command, as the machine's shell would run it, without `sudo`.
+    let command = RUN_COMMAND
+        .strip_prefix("sudo ")
+        .expect("the script runs as root");
+    let script = "echo one\ncat\necho two\nexit 7\n";
+    let argv = vec!["sh".to_string(), "-c".into(), command.into()];
+    let out = SystemExec
+        .exec(&argv, script.as_bytes(), Duration::from_secs(10))
+        .unwrap();
+    // `cat` got nothing to read, and the lines after it ran.
+    assert_eq!(
+        (out.stdout.as_str(), out.exit_code),
+        ("one\ntwo\n", Some(7))
+    );
+    // The same holds for a command run for the caller: what follows the
+    // tool in the script is what stops the tool's leftovers.
+    let run = host::command_script("cat", &[], Duration::from_secs(5)).unwrap();
+    assert!(run.lines().count() >= 4 && run.lines().last() == Some("exit \"$rc\""));
 }

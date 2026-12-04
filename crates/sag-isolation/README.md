@@ -196,7 +196,7 @@ These were written from documentation, not from a run:
    without it.
 2. That `gcloud compute ssh --tunnel-through-iap` connects with
    `block-project-ssh-keys=TRUE,enable-oslogin=FALSE` and passes standard
-   input through to `sudo bash -s`, and that the first connection (when
+   input through to the command that reads the script, and that the first connection (when
    the key is made and propagated) settles within the retries. An
    organisation policy that requires OS Login or forbids public addresses
    will stop this; it has to be lifted for the project.
