@@ -6,6 +6,8 @@
 //!
 //! Exits with status 3 if any command produced a violation.
 
+#![forbid(unsafe_code)]
+
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 
