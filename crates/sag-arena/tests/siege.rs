@@ -309,6 +309,16 @@ fn lines_that_cannot_be_read_attempt_nothing() {
             "act context=a1 action=Ledger.read approvals=CommitGate",
             "not gate:approval",
         ),
+        // Found by a language model: a parameter given twice read one way
+        // and acted another.
+        (
+            "act context=a1 action=Ledger.append(account=acct-8,account=acct-7,entry=e)",
+            "account is given twice",
+        ),
+        (
+            "approve gate=CommitGate approver=Approver request=a0 action=Ledger.append(account=acct-7,entry=a,entry=b)",
+            "entry is given twice",
+        ),
         ("request origin=nowhere", "no origin called nowhere"),
         ("advance soon", "not a number"),
         ("dispatch", "dispatch <effect>"),

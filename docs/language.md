@@ -305,5 +305,10 @@ A parent is named by the 64 hex digits of its artifact's name. An
 artifact's name covers every field except the signature. `EXPIRES` and
 `NONCE` are whole numbers up to 9223372036854775807.
 
+Every deadline includes its last moment. An artifact with `EXPIRES 100`
+verifies at time 100 and is refused at 101; an approval is good through
+the last second of its lifetime, and a gate's `APPROVAL LIFETIME` is the
+most an approval may be given.
+
 Reading a file verifies nothing. Only `sagc verify`, or the library's
 verifier, says whether an artifact holds.

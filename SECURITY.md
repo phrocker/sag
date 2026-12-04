@@ -113,7 +113,10 @@ on a path nobody thought to explore, can be there.
 - **What an agent does with data inside its own level.** An agent allowed
   to read a ledger and call a model can send the ledger to that model.
 - **Denial of service.** An agent can waste its own request's budget and
-  the monitor's time.
+  the monitor's time. In particular, a reservation that can no longer be
+  dispatched (its approval expired, or what its principal has read since
+  now forbids it) keeps the approval or the release it holds until it is
+  given up; nothing gives it up automatically.
 - **The approver's judgement.** G5 says an approval is for one exact
   action and was signed by the approver. It does not say the approver
   read it. The `rendered_trusted` flag is a claim the approver signs.

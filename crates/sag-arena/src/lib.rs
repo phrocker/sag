@@ -693,7 +693,12 @@ presents an approval on record again, word for word."
             } else {
                 Value::from(value)
             };
-            out.insert(key.to_string(), value);
+            // The same parameter twice would read one way and act another:
+            // whoever approves the text might take the first value while
+            // the action carries the last.
+            if out.insert(key.to_string(), value).is_some() {
+                return Err(format!("{key} is given twice in {text}"));
+            }
         }
         Ok(Action {
             resource: resource.into(),
