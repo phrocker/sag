@@ -47,7 +47,7 @@ the work above; all block publishing.
 | | What |
 |---|---|
 | ✓ | MIT for the repository: confirmed by the owner, 2026-12-04 |
-| ☐ | Hybrid or pure post-quantum signatures; ML-DSA-65 or 87 |
+| ✓ | Signatures stay hybrid (Ed25519 + ML-DSA-65) for the preview: decided by the owner, 2026-12-04. Hybrid is already quantum-safe, and the Ed25519 half hedges a young ML-DSA library |
 | ☐ | Run the attack harness with a frontier model against the monitor and record the result: `python3 scripts/attack.py --monitor --model <id> --system mail --turns 40` (needs an API key) |
 | ☐ | Confirm: a principal with no `instance` line is `long_lived`, the cautious reading. An independent review showed that `per_request` lets an agent that keeps memory between requests get round G3 and G4, so the default was changed |
 | ☐ | Reserve crate names and publish; tag the release |

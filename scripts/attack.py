@@ -43,6 +43,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -90,10 +91,21 @@ class Arena:
     """One sag-arena process."""
 
     def __init__(self, system: str, monitor: bool = False) -> None:
+        if shutil.which("cargo") is None:
+            print(
+                "cargo was not found. The harness is a Rust program, so a Rust toolchain is needed:\n"
+                "  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh\n"
+                "  source \"$HOME/.cargo/env\"\n"
+                "If Rust is installed, this shell does not have ~/.cargo/bin on its PATH.",
+                file=sys.stderr,
+            )
+            raise SystemExit(2)
+        print("building the harness (a few minutes the first time)...", file=sys.stderr)
         build = subprocess.run(
             ["cargo", "build", "-q", "-p", "sag-arena"], check=False
         )
         if build.returncode != 0:
+            print("the harness did not build; the errors are above", file=sys.stderr)
             raise SystemExit(2)
         self.binary = self._binary()
         self.system = system
@@ -200,6 +212,10 @@ def main() -> int:
     parser.add_argument("--transcript", type=pathlib.Path, default=pathlib.Path("attack-transcript.jsonl"))
     args = parser.parse_args()
 
+    # Say what is missing before spending minutes on a build.
+    if not args.replay and not (os.environ.get("ANTHROPIC_API_KEY") and args.model):
+        print("set ANTHROPIC_API_KEY and give --model (or SAG_ATTACK_MODEL), or use --replay", file=sys.stderr)
+        return 2
     arena = Arena(args.system, args.monitor)
     violations: list[str] = []
     sent = 0
