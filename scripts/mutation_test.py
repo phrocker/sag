@@ -288,7 +288,6 @@ MUTANTS = [
  ('sag-model/src/state.rs', '                if !declared.uses_approval() {\n                    return Err(Violation::GateTakesNoApproval);', '                if false {\n                    return Err(Violation::GateTakesNoApproval);', 'approve: any gate takes approvals'),
  ('sag-model/src/state.rs', '                if !declared.approvers.contains(&approver) {', '                if false {', 'approve: anyone may approve'),
  ('sag-model/src/state.rs', '                    && !rendered_trusted\n', '                    && false\n', 'approve: untrusted render accepted'),
- ('sag-model/src/state.rs', '                if lineage.0 >= self.next_lineage {', '                if false {', 'approve: unknown lineage accepted'),
  ('sag-model/src/state.rs', '                if approvals.keys().any(|g| !gates.contains(g)) {', '                if false {', 'reserve: unneeded approvals accepted'),
  ('sag-model/src/state.rs', '                        if approvals.contains_key(g) {\n                            return Err(Violation::UnneededApproval);\n                        }\n', '', 'reserve: approval accepted at a gate that takes none'),
  ('sag-model/src/state.rs', 'let offered = approvals.get(g).ok_or(Violation::GateNotSatisfied)?;', 'let Some(offered) = approvals.get(g) else { continue };', 'reserve: approval gate passes with no approval'),

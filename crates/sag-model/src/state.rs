@@ -1153,9 +1153,6 @@ impl State {
                 {
                     return Err(Violation::ApprovalTooLong);
                 }
-                if lineage.0 >= self.next_lineage {
-                    return Err(Violation::UnknownLineage);
-                }
                 // The approver is whoever holds the key the netlist declares
                 // for that name. Nothing else about the caller counts.
                 let key = self
@@ -1165,6 +1162,8 @@ impl State {
                     .get(&approver)
                     .and_then(|p| p.key.as_ref())
                     .ok_or(Violation::BadSignature)?;
+                // Every request has a name, so this is also the check that
+                // the request exists.
                 let request = self
                     .names
                     .get(&lineage)
