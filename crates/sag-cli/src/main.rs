@@ -5,9 +5,12 @@ use std::fmt::Write as _;
 use std::io::Read as _;
 use std::process::ExitCode;
 
-use sag_compiler::{compile, print};
+use sag_compiler::{
+    compile, compile_evidence, print, print_evidence, print_privilege, EvidenceFile,
+};
 use sag_evidence::hybrid::SigningKey;
 use sag_ir::{Netlist, ValidNetlist, VerifyingKey};
+use sag_model::artifact::{Evidence, Step, Verifier};
 
 const USAGE: &str = "\
 sagc: check and name SAG systems
@@ -17,6 +20,10 @@ sagc: check and name SAG systems
   sagc fmt FILE            print the system in canonical form
   sagc keygen SECRET_FILE  make a signing key; print the `key` line for it
   sagc pubkey SECRET_FILE  print the `key` line of an existing signing key
+  sagc sign FILE EVIDENCE SECRET_FILE
+                           sign every unsigned artifact; print the evidence
+  sagc verify FILE EVIDENCE [--now SECONDS]
+                           verify every artifact against the system
   sagc version
 
 FILE may be `-` for standard input. Exit status: 0 good, 1 refused,
@@ -178,7 +185,7 @@ fn keygen(path: &str) -> Result<String, Failure> {
     pubkey(path)
 }
 
-fn pubkey(path: &str) -> Result<String, Failure> {
+fn secret(path: &str) -> Result<SigningKey, Failure> {
     let text = std::fs::read_to_string(path).map_err(|e| refused(format!("{path}: {e}")))?;
     let lines: Vec<&str> = text.lines().collect();
     let seeds = match lines.as_slice() {
@@ -188,10 +195,139 @@ fn pubkey(path: &str) -> Result<String, Failure> {
     let Some((classical, post_quantum)) = seeds else {
         return Err(refused(format!("{path}: not a SAG signing key")));
     };
-    Ok(format!(
-        "{}\n",
-        key_line(&SigningKey::from_seeds(&classical, &post_quantum))
-    ))
+    Ok(SigningKey::from_seeds(&classical, &post_quantum))
+}
+
+fn pubkey(path: &str) -> Result<String, Failure> {
+    Ok(format!("{}\n", key_line(&secret(path)?)))
+}
+
+/// The evidence a file holds, which must be for this system.
+fn evidence_for(path: &str, system: &ValidNetlist) -> Result<EvidenceFile, Failure> {
+    let file = compile_evidence(&read(path)?).map_err(|d| refused(format!("{path}:{d}")))?;
+    if file.system != system.digest() {
+        return Err(refused(format!(
+            "{path}: this evidence is for system {}, and the system given is {}",
+            file.system,
+            system.digest()
+        )));
+    }
+    Ok(file)
+}
+
+fn step(step: &Step) -> String {
+    match step {
+        Step::Originate { origin, nonce } => format!("originate {} nonce {nonce}", origin.0),
+        Step::Continue { channel, verb, .. } => format!("continue over {} do {verb}", channel.0),
+        Step::Attenuate { .. } => "attenuate".to_string(),
+        Step::Join { parents } => format!("join of {}", parents.len()),
+    }
+}
+
+fn sign(system_path: &str, evidence_path: &str, secret_path: &str) -> Result<String, Failure> {
+    let (netlist, valid) = load(system_path)?;
+    let mut file = evidence_for(evidence_path, &valid)?;
+    let key = secret(secret_path)?;
+    let public = key.public();
+    let Some(signer) = netlist
+        .principals
+        .iter()
+        .find(|(_, p)| p.key.as_ref() == Some(&public))
+        .map(|(id, _)| id.0.clone())
+    else {
+        return Err(refused(format!(
+            "{secret_path}: this is not the key of any principal of {}",
+            netlist.system
+        )));
+    };
+    let system = valid.digest();
+    let mut signed = 0;
+    for a in file.artifacts.iter_mut().filter(|a| a.signature.is_empty()) {
+        a.signature = key.sign(&a.statement(&system));
+        signed += 1;
+        eprintln!(
+            "signed as {signer}: {} at {} ({})",
+            step(&a.step),
+            a.principal.0,
+            a.id(&system)
+        );
+    }
+    if signed == 0 {
+        return Err(refused(format!(
+            "{evidence_path}: every artifact here is already signed"
+        )));
+    }
+    let text = print_evidence(&file);
+    match compile_evidence(&text) {
+        Ok(back) if back == file => Ok(text),
+        _ => Err(refused(format!(
+            "{evidence_path}: this evidence holds a number the language cannot write; nothing was printed"
+        ))),
+    }
+}
+
+fn verify(system_path: &str, evidence_path: &str, now: u64) -> Result<String, Failure> {
+    let (_, valid) = load(system_path)?;
+    let file = evidence_for(evidence_path, &valid)?;
+    let system = valid.digest();
+    let mut evidence = Evidence::new();
+    for a in &file.artifacts {
+        // An artifact's name does not cover its signature, so two with one
+        // name could differ in it. Which was meant would be a guess.
+        if evidence.insert(a.id(&system), a.clone()).is_some() {
+            return Err(refused(format!(
+                "{evidence_path}: artifact {} appears twice",
+                a.id(&system)
+            )));
+        }
+    }
+    if evidence.is_empty() {
+        return Err(refused(format!("{evidence_path}: no artifacts to verify")));
+    }
+    let verifier = Verifier::new(&valid, sag_evidence::hybrid::verify);
+    let mut out = String::new();
+    let mut refusals = 0;
+    for a in &file.artifacts {
+        let id = a.id(&system);
+        let _ = writeln!(out, "{id}");
+        match verifier.verify(&evidence, &id, now) {
+            Ok(v) => {
+                let _ = writeln!(
+                    out,
+                    "  verified  at {}, on request {} from origin {}, until {}",
+                    v.principal.0, v.root, v.origin.0, v.expiry
+                );
+                for p in v.bound.privileges() {
+                    let _ = writeln!(out, "  may       {}", print_privilege(p));
+                }
+                if v.bound.privileges().next().is_none() {
+                    let _ = writeln!(out, "  may       nothing");
+                }
+            }
+            Err(why) => {
+                refusals += 1;
+                let _ = writeln!(out, "  REFUSED   {why}");
+            }
+        }
+    }
+    if refusals > 0 {
+        return Err(refused(format!(
+            "{out}{evidence_path}: {refusals} of {} artifacts refused at time {now}",
+            file.artifacts.len()
+        )));
+    }
+    let _ = writeln!(
+        out,
+        "{evidence_path}: all {} artifacts verified at time {now}",
+        file.artifacts.len()
+    );
+    Ok(out)
+}
+
+fn clock() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 fn run(args: &[String]) -> Result<String, Failure> {
@@ -202,6 +338,16 @@ fn run(args: &[String]) -> Result<String, Failure> {
         ["fmt", path] => fmt(path),
         ["keygen", path] => keygen(path),
         ["pubkey", path] => pubkey(path),
+        ["sign", system, evidence, key] => sign(system, evidence, key),
+        ["verify", system, evidence] => verify(system, evidence, clock()),
+        ["verify", system, evidence, "--now", now] => match now.parse() {
+            Ok(now) => verify(system, evidence, now),
+            Err(_) => Err(misuse(format!("`{now}` is not a time in seconds"))),
+        },
+        ["sign", ..] => Err(misuse(
+            "`sign` takes a system, an evidence file and a secret key",
+        )),
+        ["verify", ..] => Err(misuse("`verify` takes a system and an evidence file")),
         ["version" | "--version" | "-V"] => Ok(format!("sagc {}\n", env!("CARGO_PKG_VERSION"))),
         ["help" | "--help" | "-h"] => Ok(format!("{USAGE}\n")),
         [] => Err(misuse("no command given")),

@@ -30,12 +30,14 @@
 //!
 //! See `docs/language.md` for the whole language.
 
+mod evidence;
 mod lex;
 mod parse;
 mod print;
 
+pub use evidence::{compile_evidence, print_evidence, EvidenceFile};
 pub use lex::Diagnostic;
-pub use print::print;
+pub use print::{print, privilege as print_privilege};
 
 use sag_ir::Netlist;
 

@@ -20,11 +20,12 @@ fn quoted(text: &str) -> String {
     out
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn privilege(p: &Privilege) -> String {
+/// One privilege, as it is written in the language.
+pub fn privilege(p: &Privilege) -> String {
     let mut out = format!("{}.{}", p.resource().0, p.operation().0);
     let atoms: Vec<String> = p
         .constraint()

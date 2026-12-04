@@ -299,9 +299,11 @@ version = "0.0.0"
 name = "sag-cli"
 version = "0.0.0"
 dependencies = [
+ "sag-authority",
  "sag-compiler",
  "sag-evidence",
  "sag-ir",
+ "sag-model",
 ]
 
 [[package]]
@@ -310,6 +312,7 @@ version = "0.0.0"
 dependencies = [
  "sag-authority",
  "sag-ir",
+ "sag-model",
 ]
 
 [[package]]

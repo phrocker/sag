@@ -36,6 +36,12 @@ jobs:
       env:
         RUSTDOCFLAGS: -D warnings
 
+    - name: Every command in the guide works
+      run: python3 scripts/check_guide.py
+
+    - name: The monitor example runs
+      run: cargo run -p sag-runtime --example ledger
+
     - name: Crate boundaries
       run: python3 scripts/check_crate_boundaries.py
 

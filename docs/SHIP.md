@@ -26,14 +26,16 @@ Last updated 2026-12-03.
 | ✓ | System language and compiler (`sag-compiler`) | text and netlist round-trip for every example; 3,000 damaged texts per example never panic; 65 injected faults caught |
 | ✓ | `sagc check`, `digest`, `fmt`, `keygen`, `pubkey` (`sag-cli`) | run as a user would in tests; 9 injected faults caught |
 | ✓ | Language reference | `docs/language.md`, `examples/` |
+| ✓ | Evidence in files: `sagc sign`, `sagc verify` | signed with the tool and accepted by the library, and the reverse; 11 ways of taking more refused, each for its stated reason; 27 injected faults caught |
+| ✓ | Getting-started guide | `docs/guide.md`; every command in it is run in CI |
+| ✓ | A monitor example to run | `cargo run -p sag-runtime --example ledger`, run in CI |
 
 ## To do before the preview
 
 | | What | Why it blocks |
 |---|---|---|
-| ☐ | Evidence in files: `sagc sign` and `sagc verify` | signed contexts can be made and checked only from Rust |
 | ☐ | The attack harness drives the monitor, not only the model | the monitor is what a deployment would run |
-| ☐ | A getting-started guide and a workspace README | nobody else can pick it up |
+| ☐ | A workspace README for the authority stack | the front page still describes only the message grammar |
 | ☐ | `SECURITY.md`: what is claimed, assumed and out of scope | a security tool must say this in one place |
 | ☐ | RFC-0001 in the repository | the requirements live only in a shared document |
 | ☐ | Versions, changelog, `cargo package` dry run | release mechanics |
