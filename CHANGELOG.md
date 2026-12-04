@@ -44,6 +44,13 @@ The first preview. Formats and interfaces will change before 1.0.
   arguments that went unchecked, and a release declared as a few bits
   that could carry anything. `docs/attack-runs/` has the model runs.
 
+### Dependencies
+
+- `ed25519-dalek` 3 (was 2), which brings `curve25519-dalek` 5.1 and so
+  clears RUSTSEC-2026-0620. The advisory concerns a backend that the
+  older version used only when built with a nightly compiler, which this
+  project does not do; signatures and every pinned digest are unchanged.
+
 ### Known limits
 
 See `SECURITY.md`. The ones that most affect use: one monitor per
