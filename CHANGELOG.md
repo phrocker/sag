@@ -35,6 +35,15 @@ The first preview. Formats and interfaces will change before 1.0.
 - An attacker holding every agent key is run against the verifier and
   against the whole monitor.
 
+### Found by attacking it
+
+- An independent review and two runs with language models searching for
+  counterexamples found no way to get an effect performed that nobody
+  signed for. They found other things, all fixed before this release;
+  the most serious were text that granted more than it showed, action
+  arguments that went unchecked, and a release declared as a few bits
+  that could carry anything. `docs/attack-runs/` has the model runs.
+
 ### Known limits
 
 See `SECURITY.md`. The ones that most affect use: one monitor per

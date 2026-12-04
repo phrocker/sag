@@ -317,7 +317,7 @@ fn typed_declassifier() -> Declassifier {
     Declassifier {
         principal: "Analyst".into(),
         from_label: "ledger".into(),
-        to: Sink::Operation("Model".into(), "complete".into()),
+        to: Sink::Operation("Model".into(), "band".into()),
         kind: DeclassifierKind::TypedField {
             bits_per_release: 8,
         },
@@ -341,6 +341,18 @@ fn human_declassifier() -> Declassifier {
 /// every field of a declassifier can be varied.
 fn with_declassifiers() -> Netlist {
     let mut n = ledger_os_with_review();
+    // Where a field release goes: one number and nothing else.
+    n.resources
+        .entry("Model".into())
+        .or_default()
+        .operations
+        .insert(
+            "band".into(),
+            Operation {
+                params: BTreeMap::from([("level".to_string(), ParamType::Int)]),
+                ..Operation::default()
+            },
+        );
     n.declassifiers
         .insert("summary".into(), typed_declassifier());
     n.declassifiers

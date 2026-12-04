@@ -281,7 +281,13 @@ pub fn action_universe(netlist: &ValidNetlist) -> Vec<Action> {
                     .iter()
                     .map(|(name, ty)| {
                         let v = match ty {
-                            ParamType::Int => Value::Int(1),
+                            // A small number, one too wide for any field
+                            // in the examples, and a negative one.
+                            ParamType::Int => Value::Int(match value {
+                                "acct-7" => 1,
+                                "acct-1" => 9,
+                                _ => -1,
+                            }),
                             ParamType::Str | ParamType::Opaque => Value::from(value),
                         };
                         (name.clone(), v)

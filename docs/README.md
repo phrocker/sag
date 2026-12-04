@@ -17,6 +17,7 @@ For particular purposes:
 |---|---|
 | [../examples/](../examples/) | Example systems, and the public example keys |
 | [../crates/sag-arena/README.md](../crates/sag-arena/README.md) | Attacking the model or the monitor, by script or with a language model |
+| [attack-runs/](attack-runs/README.md) | Each run of the harness with a language model: what it tried, the result, and what it did not cover |
 | [../formal/README.md](../formal/README.md) | The Lean proofs: what is proved, what is not, how to check them |
 | [rfc/0001-authority-synthesis.md](rfc/0001-authority-synthesis.md) | The design: the model, the milestones, the reasons |
 | [rfc/0002-signed-artifacts.md](rfc/0002-signed-artifacts.md) | The format of signed artifacts and how they are verified |

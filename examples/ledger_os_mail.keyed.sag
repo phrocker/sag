@@ -47,7 +47,7 @@ RESOURCE Ledger {
 
 RESOURCE Mail {
   OP report(body: Opaque, to: Str);
-  OP send(band: Str, to: Str);
+  OP send(band: Int);
 }
 
 RESOURCE Model {

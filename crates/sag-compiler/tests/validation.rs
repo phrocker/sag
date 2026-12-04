@@ -119,6 +119,10 @@ fn every_problem_names_what_is_wrong() {
         &with("GATE HumanSignoff { APPROVAL LIFETIME 5m; }"),
         "gate `HumanSignoff` gives approvals a lifetime and requires no approval",
     );
+    says(
+        &with("DECLASSIFY d: A FROM high TO R.o FIELD 3 BITS BUDGET 1;"),
+        "declassifier `d` declares a width that could not be enforced",
+    );
     // A gate that only demands integrity is a real gate.
     assert_eq!(
         problems(&with("GATE G { REQUIRE integrity >= strong; }")),

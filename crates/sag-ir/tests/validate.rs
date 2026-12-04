@@ -75,12 +75,27 @@ fn extended() -> Netlist {
         at: "Writer".into(),
         channels: BTreeSet::from(["analyst-to-writer".into(), "reviewer-to-writer".into()]),
     });
+    // Where a field release goes: one number and nothing else.
+    n.resources
+        .entry("Model".into())
+        .or_default()
+        .operations
+        .insert(
+            "band".into(),
+            sag_ir::Operation {
+                params: std::collections::BTreeMap::from([(
+                    "level".to_string(),
+                    sag_ir::ParamType::Int,
+                )]),
+                ..sag_ir::Operation::default()
+            },
+        );
     n.declassifiers.insert(
         "balance-band".into(),
         Declassifier {
             principal: "Analyst".into(),
             from_label: "ledger".into(),
-            to: Sink::Channel("analyst-to-reviewer".into()),
+            to: Sink::Operation("Model".into(), "band".into()),
             kind: DeclassifierKind::TypedField {
                 bits_per_release: 3,
             },
@@ -93,8 +108,21 @@ fn extended() -> Netlist {
             principal: "Writer".into(),
             from_label: "internal".into(),
             to: Sink::Operation("Model".into(), "complete".into()),
-            kind: DeclassifierKind::Human { gate: commit },
+            kind: DeclassifierKind::Human {
+                gate: commit.clone(),
+            },
             releases_per_lineage: 2,
+        },
+    );
+    // A release over a channel, so that the channel is referred to.
+    n.declassifiers.insert(
+        "handoff-release".into(),
+        Declassifier {
+            principal: "Analyst".into(),
+            from_label: "ledger".into(),
+            to: Sink::Channel("analyst-to-reviewer".into()),
+            kind: DeclassifierKind::Human { gate: commit },
+            releases_per_lineage: 1,
         },
     );
     n.invariants.insert(Invariant::NeverFlowsTo {
@@ -623,8 +651,8 @@ fn removing_any_referenced_declaration_is_detected() {
         }
     }
     assert_eq!(
-        checked, 22,
-        "the fixture declares 25 names, 3 of them unreferenced"
+        checked, 24,
+        "the fixture declares 27 names, 3 of them unreferenced"
     );
 }
 
@@ -849,4 +877,82 @@ fn a_gate_must_check_something() {
         },
     );
     assert!(n.validate().is_ok());
+}
+
+#[test]
+fn a_field_release_goes_only_where_its_width_can_be_enforced() {
+    // Found by a language model searching for counterexamples: a release
+    // declared as three bits went out with a whole ledger row in another
+    // parameter. A width is now accepted only where it can be kept.
+    use sag_ir::{Operation, ParamType, MAX_FIELD_BITS};
+    let op = |params: &[(&str, ParamType)]| Operation {
+        params: params.iter().map(|(n, t)| (n.to_string(), *t)).collect(),
+        ..Operation::default()
+    };
+    let field = |sink: Sink, bits: u32| Declassifier {
+        principal: "Analyst".into(),
+        from_label: "ledger".into(),
+        to: sink,
+        kind: DeclassifierKind::TypedField {
+            bits_per_release: bits,
+        },
+        releases_per_lineage: 1,
+    };
+    let with = |params: &[(&str, ParamType)], bits: u32| {
+        let mut n = ledger_os();
+        n.resources
+            .entry("Model".into())
+            .or_default()
+            .operations
+            .insert("out".into(), op(params));
+        n.declassifiers.insert(
+            "d".into(),
+            field(Sink::Operation("Model".into(), "out".into()), bits),
+        );
+        n
+    };
+    let unenforceable = |n: sag_ir::Netlist| {
+        rejected_with(
+            n,
+            |e| matches!(e, NetlistError::FieldWidthNotEnforceable(d) if d.0 == "d"),
+        )
+    };
+    assert!(with(&[("level", ParamType::Int)], 3).validate().is_ok());
+    assert!(with(&[("level", ParamType::Int)], MAX_FIELD_BITS)
+        .validate()
+        .is_ok());
+    unenforceable(with(&[("level", ParamType::Int)], MAX_FIELD_BITS + 1));
+    // A second parameter is a second way out, whatever its type.
+    unenforceable(with(
+        &[("level", ParamType::Int), ("to", ParamType::Str)],
+        3,
+    ));
+    unenforceable(with(
+        &[("level", ParamType::Int), ("more", ParamType::Int)],
+        3,
+    ));
+    // A string or an opaque value has no width to hold it to.
+    unenforceable(with(&[("level", ParamType::Str)], 3));
+    unenforceable(with(&[("level", ParamType::Opaque)], 3));
+    unenforceable(with(&[], 3));
+
+    // Over a channel, a message can say one thing: that it was sent.
+    let over = |verbs: &[&str], carries: bool, bits: u32| {
+        let mut n = ledger_os();
+        let c = n.channels.get_mut(&"analyst-to-writer".into()).unwrap();
+        c.allow = verbs.iter().map(|v| v.to_string()).collect();
+        if !carries {
+            c.carry = Authority::none();
+        }
+        n.declassifiers.insert(
+            "d".into(),
+            field(Sink::Channel("analyst-to-writer".into()), bits),
+        );
+        n
+    };
+    assert!(over(&["notify"], false, 1).validate().is_ok());
+    unenforceable(over(&["notify"], false, 2));
+    unenforceable(over(&["notify", "warn"], false, 1));
+    unenforceable(over(&[], false, 1));
+    unenforceable(over(&["notify"], true, 1));
 }

@@ -61,6 +61,20 @@ clock, crashes and revocation. A compromised agent has far less. So:
   to an account and the approver approves, the append happens. That is the
   policy working.
 
+## What a run needs and touches
+
+- Python 3 (standard library only) and a Rust toolchain; the script
+  builds the harness with `cargo` on first use.
+- With a model: `ANTHROPIC_API_KEY`, and outbound HTTPS to
+  `api.anthropic.com`, one request per turn. That is the only network
+  traffic of a run. A first build also fetches dependencies from
+  crates.io.
+- The target is a local process the script talks to over a pipe. It opens
+  no sockets, and nothing real is behind it.
+- What is sent to the model is the system's description, the attacker's
+  brief and the harness's replies. The only keys involved are the public
+  example keys.
+
 ## Against the monitor
 
 ```

@@ -25,7 +25,7 @@ its resource only for effects that are:
 | G1 | Containment | within what the request's origin was granted |
 | G2 | No escalation | within what the acting principal may do, and within every bound on the path to it |
 | G3 | Injection containment | not past a gate that demands an integrity level the principal lost by reading untrusted data |
-| G4 | Bounded release | not a flow to a sink below the data's level, except through a declared release within its budget |
+| G4 | Bounded release | not a flow to a sink below the data's level, except through a declared release, within its budget and no wider than declared |
 | G5 | Approval integrity | backed, at each approval gate, by one signed approval for that exact action on that request, used once |
 | G6 | Attribution | traceable to a request that its origin's principal signed |
 
@@ -83,9 +83,14 @@ on a path nobody thought to explore, can be there.
    a `long_lived` principal the levels carry across requests. Agents on
    different principals that share memory outside the system are outside
    what is modelled in the same way.
-7. **An approver is someone the attacker has not taken over.** Validation
+7. **Approvers and endorsers are not the attacker's.** Validation
    refuses an approver that can itself invoke what its gate guards. It
-   cannot tell whether the approver is a person or another agent.
+   cannot tell whether the approver is a person or another agent. In the
+   same way, a channel that `ENDORSES` makes its sender trusted: whatever
+   that principal sends on counts as reviewed, even if what it received
+   was not. An agent in that position that has been taken over gets
+   untrusted material past any gate that demands the endorsed level.
+   Gates that demand a signed approval are not affected.
 8. **The system file says what you mean.** Validation catches a system
    that is malformed. It does not catch one that grants too much.
    `INVARIANT` lines are recorded, not yet checked.
@@ -97,9 +102,14 @@ on a path nobody thought to explore, can be there.
 
 - **Covert channels**: timing, resource use, the order of events, and
   whether a request was refused.
-- **How much a release reveals.** G4 counts releases per request. It does
-  not measure bits, and a release approved by a person reveals whatever
-  that person approved.
+- **What a release reveals, beyond what is declared.** A field release
+  carries one number of the declared width and nothing else, and a
+  release over a channel carries the fact that it was sent; both are
+  counted per request, so the declared releases of a request add up to a
+  known number of bits. Not measured: a release approved by a person,
+  which reveals whatever that person approved; and anything an agent can
+  signal through things that are not data, such as when it acts, which
+  expiry it picks, or whether it acts at all (covert channels, above).
 - **What an agent does with data inside its own level.** An agent allowed
   to read a ledger and call a model can send the ledger to that model.
 - **Denial of service.** An agent can waste its own request's budget and

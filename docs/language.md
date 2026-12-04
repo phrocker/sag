@@ -156,9 +156,16 @@ CHANNEL Analyst -> Writer {
 (`name: Type, ...`) are for the reader and are not kept. `ACCEPTS` and
 `ENDORSES` may each be given once. `FORWARD` is the most authority a
 message may carry. `ACCEPTS` is the highest confidentiality a message may
-carry. `ENDORSES` raises the receiver's integrity to the label: it is the
-only way integrity goes up, so use it for a channel from a reviewer and
-nowhere else. Without a name the channel is called `<from>-to-<to>`, in
+carry.
+
+`ENDORSES` says the sender vouches for what it sends: a message over the
+channel arrives at that integrity level even if the sender itself has
+taken in something lower. Without it, a message arrives no higher than its
+sender. A principal's own level only ever falls: it becomes the lowest of
+everything it has received, and no message brings it back up. So
+`ENDORSES` is a point of trust. Put it only on a channel from a principal
+whose job is to check what it passes on, and remember that a reviewer the
+attacker controls will vouch for anything. Without a name the channel is called `<from>-to-<to>`, in
 lower case; two channels between the same pair need names.
 
 ### Bindings
@@ -204,12 +211,32 @@ request. The result holds no more than every one of them allows.
 ### Declassifiers
 
 ```text
-DECLASSIFY summary: Analyst FROM ledger TO Mail.send FIELD 64 BITS BUDGET 2;
-DECLASSIFY signoff: Analyst FROM ledger TO CHANNEL analyst-to-writer HUMAN VIA ReleaseGate BUDGET 1;
+DECLASSIFY band:    Analyst FROM ledger TO Mail.send FIELD 3 BITS BUDGET 2;
+DECLASSIFY status:  Analyst FROM ledger TO CHANNEL analyst-to-notifier FIELD 1 BITS BUDGET 3;
+DECLASSIFY signoff: Analyst FROM ledger TO Mail.report HUMAN VIA ReleaseGate BUDGET 1;
 ```
 
 The only way data above a sink's level reaches it. `BUDGET` is the number
 of releases per request.
+
+`FIELD n BITS` is a release of a number. The width is enforced, so it is
+accepted only where it can be:
+
+- **To an operation**, the operation must take one `Int` parameter and
+  nothing else. That parameter is the field. A release must give a number
+  from 0 up to, not including, 2 to the power `n` (`n` at most 62); any
+  other is refused. Any second parameter would be a second way out, so
+  where a field release goes there is none: fix the recipient in the
+  resource, not in the call.
+- **Over a channel**, `n` must be 1, and the channel must allow one verb
+  and forward nothing. Such a message can say one thing only, that it was
+  sent, and that is the bit.
+
+With the budget, a request's field releases therefore add up to a known
+number of bits: 6 for `band` above.
+
+`HUMAN VIA <gate>` is a release that a person approves at the gate, for
+the exact action. What it reveals is whatever they approved.
 
 ### Invariants
 

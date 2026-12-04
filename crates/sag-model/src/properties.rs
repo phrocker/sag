@@ -786,6 +786,36 @@ pub fn bounded_release(state: &State) -> Result<(), Broken> {
                             ),
                         );
                     }
+                    // A field release carries one number, no wider than
+                    // declared, and nothing beside it.
+                    let width = e
+                        .released
+                        .as_ref()
+                        .and_then(|id| netlist.declassifiers.get(id))
+                        .and_then(|d| match d.kind {
+                            DeclassifierKind::TypedField { bits_per_release } => {
+                                Some(bits_per_release)
+                            }
+                            DeclassifierKind::Human { .. } => None,
+                        });
+                    if let Some(bits) = width {
+                        let limit = 1u128 << bits.min(100);
+                        let within = e.action.args.len() == 1
+                            && e.action.args.values().all(|v| match v {
+                                sag_authority::Value::Int(n) => {
+                                    u128::try_from(*n).is_ok_and(|n| n < limit)
+                                }
+                                sag_authority::Value::Str(_) => false,
+                            });
+                        if !within {
+                            return broken(
+                                "G4",
+                                format!(
+                                    "effect {i} released more than the {bits} bits its declassifier allows"
+                                ),
+                            );
+                        }
+                    }
                 }
                 if let Some(label) = operation.and_then(|op| op.yields_confidentiality.as_deref()) {
                     raise(&mut levels, domain_of(c), rank(label).unwrap_or(most));
