@@ -28,6 +28,10 @@ Last updated 2026-12-03.
 | ✓ | Language reference | `docs/language.md`, `examples/` |
 | ✓ | Evidence in files: `sagc sign`, `sagc verify` | signed with the tool and accepted by the library, and the reverse; 11 ways of taking more refused, each for its stated reason; 27 injected faults caught |
 | ✓ | Getting-started guide | `docs/guide.md`; every command in it is run in CI |
+| ✓ | `SECURITY.md` | what is claimed, how strongly, what is assumed, what is not covered |
+| ✓ | RFC-0001 in the repository | `docs/rfc/0001-authority-synthesis.md` |
+| ✓ | Front page points to the authority stack | `README.md` |
+| ✓ | Version `0.1.0-preview.1`, changelog, packaging dry run | `CHANGELOG.md`, `docs/RELEASING.md`; `scripts/package_dry_run.sh` packages and builds all seven crates |
 | ✓ | A monitor example to run | `cargo run -p sag-runtime --example ledger`, run in CI |
 
 ## To do before the preview
@@ -35,10 +39,6 @@ Last updated 2026-12-03.
 | | What | Why it blocks |
 |---|---|---|
 | ☐ | The attack harness drives the monitor, not only the model | the monitor is what a deployment would run |
-| ☐ | A workspace README for the authority stack | the front page still describes only the message grammar |
-| ☐ | `SECURITY.md`: what is claimed, assumed and out of scope | a security tool must say this in one place |
-| ☐ | RFC-0001 in the repository | the requirements live only in a shared document |
-| ☐ | Versions, changelog, `cargo package` dry run | release mechanics |
 
 ## Needs the owner
 
@@ -62,7 +62,10 @@ the work above; all block publishing.
   digested. Nothing yet decides whether they hold for every run.
 - **WebAssembly guests.**
 - **Proofs of G3, G4, G5.** They are explored and mutation tested.
-- **More than one monitor per system**, and recovery after a restart.
+- **More than one monitor per system**, and a journal. A new monitor
+  process remembers nothing, so an unexpired approval could be used
+  again at it. `SECURITY.md` gives the rule to follow until then: raise
+  the system's `VERSION` when a monitor is replaced.
 - **Budgets other than release counts**: spend, rate, tokens.
 
 ## What a user is told is guaranteed

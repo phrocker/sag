@@ -49,6 +49,9 @@ jobs:
       # No model is called here. See scripts/attack.py.
       run: python3 scripts/attack.py --replay scripts/attack_smoke.txt --transcript /tmp/attack.jsonl
 
+    - name: The crates package as they would be published
+      run: scripts/package_dry_run.sh
+
     - name: Core crates build without std
       run: cargo build -p sag-authority -p sag-ir -p sag-model --target thumbv7em-none-eabi
 
