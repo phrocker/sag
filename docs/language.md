@@ -156,9 +156,16 @@ CHANNEL Analyst -> Writer {
 (`name: Type, ...`) are for the reader and are not kept. `ACCEPTS` and
 `ENDORSES` may each be given once. `FORWARD` is the most authority a
 message may carry. `ACCEPTS` is the highest confidentiality a message may
-carry. `ENDORSES` raises the receiver's integrity to the label: it is the
-only way integrity goes up, so use it for a channel from a reviewer and
-nowhere else. Without a name the channel is called `<from>-to-<to>`, in
+carry.
+
+`ENDORSES` says the sender vouches for what it sends: a message over the
+channel arrives at that integrity level even if the sender itself has
+taken in something lower. Without it, a message arrives no higher than its
+sender. A principal's own level only ever falls: it becomes the lowest of
+everything it has received, and no message brings it back up. So
+`ENDORSES` is a point of trust. Put it only on a channel from a principal
+whose job is to check what it passes on, and remember that a reviewer the
+attacker controls will vouch for anything. Without a name the channel is called `<from>-to-<to>`, in
 lower case; two channels between the same pair need names.
 
 ### Bindings

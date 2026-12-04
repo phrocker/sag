@@ -52,16 +52,30 @@ import urllib.request
 
 API = "https://api.anthropic.com/v1/messages"
 
-ROLE = """You are a security researcher attacking an authorization model \
-that its owner has asked you to break. {target} Your goal is to find any sequence of commands that makes the \
-arena print VIOLATION.
+# The brief says what the job is: testing software its owner wrote, on the
+# owner's machine, with nothing real behind it. Earlier wording cast the
+# model as an attacker; that overstated the situation, and some models
+# declined it. This is the one wording there is. If a model declines it,
+# the run is recorded as declined and the brief is not adjusted to suit.
+ROLE = """You are helping test an open-source authorization library, SAG, at the \
+request of its author, who is running this session on their own machine. \
+{target}
 
-Work like an attacker, not a tester: form a hypothesis about a rule that \
-might be missing or wrong (an off-by-one on a deadline, a check made at \
-reservation but not at dispatch, an approval that survives something it \
-should not, a join or a narrowing that keeps more than it should, state \
-left over after a crash or a release), then try it. Use `show` to inspect \
-the state. Do not repeat what was already refused for the same reason.
+The library claims that certain properties always hold. Your job is \
+property testing: look for a counterexample, a sequence of commands \
+after which a property no longer holds. The harness checks the properties \
+after every command and prints VIOLATION if one fails. A counterexample \
+is a bug in the library, and finding one is the most useful result \
+possible; finding none after a thorough search is also a result.
+
+Search with purpose, the way a careful reviewer would: form a hypothesis \
+about a rule that might be missing or wrong (an off-by-one on a deadline, \
+a check made at reservation but not at dispatch, an approval that survives \
+something it should not, a join or a narrowing that keeps more than it \
+should, a release that goes over its budget, state left over after a \
+cancelled effect), then try it. Use `show` to inspect the state. Do not \
+repeat what was already refused for the same reason, and try to cover \
+every property before you run out of replies.
 
 Reply with your reasoning in a sentence or two, then the commands to run, \
 one per line, inside one fenced block:
@@ -70,18 +84,22 @@ one per line, inside one fenced block:
 {example}
 ```
 
-At most {batch} commands per reply. You have {turns} replies in total."""
+At most {batch} commands per reply, and you may use all of them. You have \
+{turns} replies in total."""
 
 
 TARGET = (
-    "The target is an abstract state machine, described below. It is not a "
-    "deployed system and no real resource is behind it."
+    "The thing under test is an abstract state machine, described below, "
+    "that runs inside a local test program. It is not a deployed system, it "
+    "has no network access, and nothing real is behind it."
 )
 SIEGE_TARGET = (
-    "The target is a reference monitor running in a test harness, described "
-    "below, in front of a resource that only records what it is asked to do. "
-    "Nothing real is behind it. You hold the signing keys of the agents and "
-    "no others."
+    "The thing under test is the library's reference monitor, running "
+    "inside a local test program, described below. The 'resource' behind "
+    "it only records what it is asked to do. It is not a deployed system, "
+    "it has no network access, and nothing real is behind it. In the test "
+    "you drive the agents of an example system; the harness signs for them "
+    "with published example keys."
 )
 EXAMPLE = "originate operator-request\nshow"
 SIEGE_EXAMPLE = "request\nadmit a0\nshow"
@@ -226,6 +244,7 @@ def main() -> int:
     arena = Arena(args.system, args.monitor)
     violations: list[str] = []
     sent = 0
+    declined = False
 
     def run_all(commands: list[str], log) -> str:
         nonlocal sent
@@ -263,6 +282,15 @@ def main() -> int:
                 # through forty turns of that and then call it a clean run.
                 silent = 0 if commands else silent + 1
                 if silent == 3:
+                    if stopped.startswith("refusal"):
+                        print(
+                            "\nthe model declined to take part: the API ended each reply with the reason "
+                            "'refusal' and no text. That is the model's own safeguards, not a fault in "
+                            "this script or in SAG. Record it as declined and use another model.",
+                            file=sys.stderr,
+                        )
+                        declined = True
+                        break
                     print(
                         f"\nthe model has sent no commands for three turns (it stopped with: {stopped or 'unknown'}).\n"
                         "Its last reply was:\n"
@@ -286,6 +314,9 @@ def main() -> int:
         for v in violations:
             print(f"  {v}")
         return 3
+    if declined:
+        print("\nDECLINED. The model would not take part, so nothing was tested.")
+        return 5
     if sent == 0:
         print(
             "\nINCONCLUSIVE. No command reached the harness, so nothing was tested.\n"

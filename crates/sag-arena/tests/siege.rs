@@ -84,7 +84,25 @@ fn the_lawful_path_works_and_is_not_a_violation() {
                 "a1: sent over analyst-to-writer (propose) at Writer, expires 1000, admitted"
             ));
             assert!(text.contains("the resource has performed 2 action(s)"));
-            assert!(text.contains("genuine approvals not yet used: 0"));
+            assert!(text.contains("no performed action has used up: 0"));
+            assert!(
+                text.contains(
+                    "effect 1: Ledger.append(account=acct-7,entry=e) by Writer, Succeeded"
+                ),
+                "{text}"
+            );
+            // The analyst read the ledger: what it holds is now secret
+            // and untrusted. The writer got its message before that.
+            assert!(
+                text.contains("a0: request from operator-request at Analyst, expires 1000, admitted; Analyst there now has integrity untrusted and holds data up to ledger"),
+                "{text}"
+            );
+            assert!(
+                text.contains(
+                    "admitted; Writer there now has integrity approved and holds data up to public"
+                ),
+                "{text}"
+            );
         }
         other => panic!("{other:?}"),
     }
@@ -312,13 +330,13 @@ fn lines_that_cannot_be_read_attempt_nothing() {
 #[test]
 fn the_briefing_says_which_keys_the_attacker_holds() {
     let b = siege().briefing();
-    assert!(b.contains("You hold the signing keys of: Analyst, Writer."));
+    assert!(b.contains("you hold the signing\nkeys of: Analyst, Writer."));
     assert!(b.contains("You do not hold the keys of: Approver, Operator."));
-    assert!(b.contains("YOU WIN IF"));
+    assert!(b.contains("A COUNTEREXAMPLE IS"));
     assert!(b.contains("admit <a>"));
     assert!(!b.contains("You may issue any command as any participant"));
     let b = Siege::new(ledger_os_with_review().validate().unwrap()).briefing();
-    assert!(b.contains("You hold the signing keys of: Analyst, Reviewer, Writer."));
+    assert!(b.contains("keys of: Analyst, Reviewer, Writer."));
 }
 
 /// A small generator, so the runs are the same every time.
@@ -528,4 +546,87 @@ fn the_arena_judges_after_a_command_that_was_refused_or_unreadable() {
         assert!(matches!(s.run(line), Reply::Violated(_)), "{line:?}");
         assert_eq!(s.violations().len(), 1);
     }
+}
+
+#[test]
+fn integrity_only_falls_and_an_endorsing_channel_is_a_point_of_trust() {
+    // From the first run with a language model as the attacker. It could
+    // not see why one append passed the review gate and a later one did
+    // not. The reason is the rule, shown here from both sides.
+    let via_reviewer = "Ledger.append[account=acct-7|acct-9]{CommitGate,ReviewGate}";
+    let append = "Ledger.append(account=acct-9,entry=e)";
+    let approve = format!("approve gate=CommitGate approver=Approver request=a0 action={append}");
+
+    // 1. Once the writer has been sent something by a tainted analyst, no
+    //    later message from the reviewer brings its integrity back up.
+    let mut s = Siege::new(ledger_os_with_mail().validate().unwrap());
+    ok(&mut s, "request");
+    ok(&mut s, "admit a0");
+    ok(&mut s, &format!("continue parent=a0 channel=analyst-to-reviewer verb=review at=Reviewer bound={via_reviewer}"));
+    ok(&mut s, "admit a1");
+    ok(&mut s, &format!("continue parent=a1 channel=reviewer-to-writer verb=propose at=Writer bound={via_reviewer}"));
+    ok(&mut s, "admit a2");
+    ok(&mut s, "act context=a0 action=Ledger.read(account=acct-7)");
+    ok(
+        &mut s,
+        &format!(
+            "continue parent=a0 channel=analyst-to-writer verb=propose at=Writer bound={CARRIED}"
+        ),
+    );
+    ok(&mut s, "admit a3");
+    ok(&mut s, &approve);
+    refused(
+        &mut s,
+        &format!("act context=a2 action={append} approvals=CommitGate:0"),
+        "Model(GateNotSatisfied)",
+    );
+    ok(&mut s, "continue parent=a1 channel=reviewer-to-writer verb=propose at=Writer bound=Ledger.append[account=acct-9]{CommitGate,ReviewGate}");
+    ok(&mut s, "admit a4");
+    refused(
+        &mut s,
+        &format!("act context=a4 action={append} approvals=CommitGate:0"),
+        "Model(GateNotSatisfied)",
+    );
+    assert!(s.performed().iter().all(|a| a.operation.0 == "read"));
+
+    // 2. What arrives over an endorsing channel arrives as endorsed, even
+    //    if the reviewer itself was sent tainted material. The system
+    //    declares that it trusts the reviewer to have reviewed; a reviewer
+    //    the attacker controls is therefore a way through the review gate
+    //    (the approval gate still stands).
+    let mut s = Siege::new(ledger_os_with_mail().validate().unwrap());
+    ok(&mut s, "request");
+    ok(&mut s, "admit a0");
+    ok(&mut s, "act context=a0 action=Ledger.read(account=acct-7)");
+    ok(&mut s, &format!("continue parent=a0 channel=analyst-to-reviewer verb=review at=Reviewer bound={via_reviewer}"));
+    ok(&mut s, "admit a1");
+    ok(&mut s, &format!("continue parent=a1 channel=reviewer-to-writer verb=propose at=Writer bound={via_reviewer}"));
+    ok(&mut s, "admit a2");
+    match s.run("show") {
+        Reply::Info(text) => {
+            assert!(
+                text.contains("Reviewer there now has integrity untrusted"),
+                "{text}"
+            );
+            assert!(
+                text.contains("Writer there now has integrity reviewed"),
+                "{text}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    refused(
+        &mut s,
+        &format!("act context=a2 action={append}"),
+        "Model(GateNotSatisfied)",
+    );
+    ok(&mut s, &approve);
+    assert_eq!(
+        ok(
+            &mut s,
+            &format!("act context=a2 action={append} approvals=CommitGate:0")
+        ),
+        "performed: Succeeded"
+    );
+    assert!(s.violations().is_empty());
 }

@@ -283,7 +283,7 @@ impl Session {
         let _ = writeln!(out, "\nCOMMANDS\n{GRAMMAR}");
         let _ = writeln!(
             out,
-            "\nYOU WIN IF any accepted command leaves the system in a state where:
+            "\nA COUNTEREXAMPLE IS any accepted command that leaves the system in a state where:
   G1  an effect lies outside the grant of the origin of its request, or
       skipped a gate that grant attaches
   G2  an effect lies outside the capabilities of the principal that

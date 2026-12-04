@@ -268,7 +268,7 @@ fn the_briefing_names_everything_an_attacker_needs() {
         "vouches for integrity reviewed",
         "untrusted < reviewed < approved",
         "the result of Ledger.read is untrusted",
-        "YOU WIN IF",
+        "A COUNTEREXAMPLE IS",
         GRAMMAR,
     ] {
         assert!(b.contains(needle), "the briefing lacks {needle:?}:\n{b}");

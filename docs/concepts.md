@@ -116,9 +116,12 @@ The two remaining guarantees are about data, and they work by labels.
 
 **Integrity.** Operations declare how trustworthy their results are. A
 principal that reads something untrusted, a model's output, an inbound
-email, is from then on *tainted*: its integrity level drops and can only
-be raised again through a channel declared to endorse, such as one from a
-reviewer. A gate can demand a minimum level. So an agent that has read
+email, is from then on *tainted*: its integrity level drops, and so does that of
+anyone it then sends a message to. A level never comes back up. The one
+exception to the spread is a channel declared to endorse, such as one from
+a reviewer: what arrives over it counts as reviewed, because the system
+says it trusts that sender to have checked it. A gate can demand a minimum
+level. So an agent that has read
 attacker-controlled text cannot, on its own, take the actions you marked
 as needing clean hands. This is the structural answer to prompt
 injection: it does not try to detect the injection, it limits what a
