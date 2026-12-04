@@ -44,6 +44,13 @@ The first preview. Formats and interfaces will change before 1.0.
   arguments that went unchecked, and a release declared as a few bits
   that could carry anything. `docs/attack-runs/` has the model runs.
 
+### In the repository, not in this release
+
+- **`sag-isolation`**: disposable cloud machines locked to a set of
+  addresses, whose creation, locking and removal each need a signed
+  approval at the monitor. Google Cloud first. Tested against an
+  in-memory cloud; not yet run against a real project.
+
 ### Dependencies
 
 - `ed25519-dalek` 3 (was 2), which brings `curve25519-dalek` 5.1 and so

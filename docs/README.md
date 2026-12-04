@@ -17,6 +17,7 @@ For particular purposes:
 |---|---|
 | [../examples/](../examples/) | Example systems, and the public example keys |
 | [../crates/sag-arena/README.md](../crates/sag-arena/README.md) | Attacking the model or the monitor, by script or with a language model |
+| [../crates/sag-isolation/README.md](../crates/sag-isolation/README.md) | Disposable cloud machines locked to a set of addresses, with every step approved and signed: what confines them, what does not, and what a live run must still confirm |
 | [attack-runs/](attack-runs/README.md) | Each run of the harness with a language model: what it tried, the result, and what it did not cover |
 | [../formal/README.md](../formal/README.md) | The Lean proofs: what is proved, what is not, how to check them |
 | [rfc/0001-authority-synthesis.md](rfc/0001-authority-synthesis.md) | The design: the model, the milestones, the reasons |

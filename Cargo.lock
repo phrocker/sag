@@ -345,6 +345,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sag-isolation"
+version = "0.1.0-preview.1"
+dependencies = [
+ "sag-authority",
+ "sag-evidence",
+ "sag-ir",
+ "sag-model",
+ "sag-runtime",
+]
+
+[[package]]
 name = "sag-model"
 version = "0.1.0-preview.1"
 dependencies = [
