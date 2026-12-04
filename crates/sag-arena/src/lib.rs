@@ -15,6 +15,8 @@
 //!
 //! This crate is a test instrument. Nothing depends on it.
 
+#![forbid(unsafe_code)]
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 

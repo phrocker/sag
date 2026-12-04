@@ -1,6 +1,8 @@
 //! `sagc`: check a system written in the SAG system language, name it by
 //! its digest, and make the keys its principals sign with.
 
+#![forbid(unsafe_code)]
+
 use std::fmt::Write as _;
 use std::io::Read as _;
 use std::process::ExitCode;

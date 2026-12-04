@@ -50,6 +50,7 @@
 //! - The monitor is not hardened against a caller that can corrupt its
 //!   memory or read its process.
 
+#![forbid(unsafe_code)]
 #![no_std]
 
 extern crate alloc;

@@ -4,11 +4,62 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-SAG (Sentrius Agent Grammar) is a DSL for structured inter-agent communication. It provides parsing libraries in both Java and Python, a sanitization/firewall layer, fold/unfold protocol for context compression, benchmarks, and a live chatbot demo.
+SAG has two layers, and they are independent.
 
-The canonical grammar lives at `src/main/antlr4/SAG.g4` and is the single source of truth for both Java and Python implementations. ANTLR generates `SAGLexer`, `SAGParser`, and `SAGBaseVisitor` at build time. These files are not in source control.
+1. **The authority stack** (Rust, `crates/`). A system of agents is declared in a text file: who may start requests, who may hand what to whom, which actions need an approval. Authority travels with each request as signed evidence that can only narrow, and a reference monitor lets an action through only if every rule allows it. It makes security claims (`SECURITY.md`), and most of the rules below exist to keep those claims true. This is where current work happens.
+2. **The message grammar** (Java at the root, Python in `python-sag/`). The original SAG: a DSL for structured inter-agent messages, with a sanitizer, a fold/unfold protocol for context compression, benchmarks and demos. Stable and published. It makes no security claims.
 
-## Build Commands
+`README.md` is the front page, `docs/README.md` indexes every document, and `docs/SHIP.md` says what is done and what is not.
+
+## Authority stack: commands
+
+The pinned toolchain in `rust-toolchain.toml` may not be downloadable in a sandbox; `export RUSTUP_TOOLCHAIN=stable` works for everything below.
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace                          # about two minutes; the exploration tests dominate
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+python3 scripts/check_crate_boundaries.py       # which crate may depend on which
+python3 scripts/check_guide.py                  # runs every command in docs/guide.md
+cargo run -p sag-runtime --example ledger       # the monitor example
+python3 scripts/mutation_test.py sag-compiler   # one crate; several minutes. sag-model is slow: leave it to CI
+python3 scripts/attack.py --replay scripts/attack_smoke.txt
+python3 scripts/attack.py --monitor --system ledger --replay scripts/siege_smoke.txt
+scripts/check_proofs.sh                         # Lean 4.24.0; needs elan
+scripts/package_dry_run.sh                      # packages the seven crates without publishing
+```
+
+CI runs all of these. A change is not done until they pass.
+
+## Authority stack: layout
+
+| Crate | Role | May depend on |
+|---|---|---|
+| `sag-authority` | Privileges, constraints, gates; order and meet | nothing |
+| `sag-ir` | Netlist, validation, canonical encoding, SHA-256 digest, example systems | `sag-authority` |
+| `sag-model` | Transition model (`state.rs`), the guarantees as properties (`properties.rs`), evidence verifier (`artifact.rs`) | the two above |
+| `sag-evidence` | Hybrid Ed25519 + ML-DSA-65 signatures | `sag-ir` |
+| `sag-runtime` | Reference monitor. It is handed a verify function; `sag-evidence` is used only in its tests | authority, ir, model |
+| `sag-compiler` | System language and evidence file format (lexer, parser, printer) | authority, ir, model |
+| `sag-cli` | `sagc` | compiler, ir, model, evidence |
+| `sag-arena` | Attack harness: `Session` against the model, `Siege` against the monitor | model, evidence, runtime |
+
+`sag-syntax`, `sag-protocol`, `sag-system`, `sag-analysis` and `sag-wasm` are empty places kept for later milestones. `formal/` holds the Lean proofs of G1, G2 and G6. `scripts/check_crate_boundaries.py` is the authority on dependencies; change it deliberately.
+
+## Authority stack: rules of the house
+
+- **Every rule gets a test that fails without it.** `scripts/mutation_test.py` holds several hundred deliberately broken versions of the code ("mutants"), each of which some test must catch. When you add a check, add a mutant that removes it, and run the crate's mutants. A mutant that survives means a test is missing. A mutant reported `STALE` means the code it patched has moved: update its text. New mutants go immediately before the line `]` that precedes `# Test files that search`.
+- **Signed formats are pinned.** Tests pin the digests of the netlist encoding and of every signed statement. If one changes, every earlier signature stops verifying. Change a pin only on purpose, and say so.
+- **Oracles are written separately.** `properties.rs` replays runs without using the model's own bookkeeping, the evidence verifier does not share code with `State`, and the arena's second check does not consult the model. Do not "simplify" by making one call the other: their independence is the point.
+- **Claims stay honest.** G1, G2 and G6 are proved for the abstract model. G3, G4 and G5 are tested. Never write "proved" or "guaranteed" for the tested ones, and when a limit is found, put it in `SECURITY.md` and `docs/SHIP.md` in the same change.
+- **The text of a system is reviewed by people.** The lexer allows only characters that show as themselves. Parsing never silently ignores, replaces or defaults in a direction that grants more. Where something must be defaulted, default to the cautious reading.
+- **Errors say what is wrong in words**, with a place where there is one. No `Debug` output in what a user sees.
+- **No `unsafe`, and the three core crates build without the standard library.**
+- **Each fact has one home** (see the end of `docs/README.md`). Do not restate what `SECURITY.md` guarantees in another document; summarise and link.
+- **Nothing irreversible without the owner**: no `cargo publish`, no tags, `publish = false` stays in `Cargo.toml`.
+
+## Message grammar: build commands
 
 ### Java
 ```bash
@@ -49,7 +100,7 @@ python tree_demo.py --no-api "Build a REST API"                  # Grove echo mo
 python tree_demo.py --api-key <key> "Build a REST API"           # Grove with Claude
 ```
 
-## Architecture
+## Message grammar: architecture
 
 ### Parsing Pipeline
 
@@ -95,7 +146,7 @@ Raw SAG text flows through: `SAGMessageParser.parse()` → ANTLR4 lexer/parser (
 - `prompt.py` — LLM prompt builder + validate-retry generator
 - `profiles/software_dev.py` — pre-built verb schemas
 
-### Directory Structure
+### Directory structure (message grammar)
 - `/` — Java library (Maven)
 - `python-sag/` — Python library (pip-installable)
 - `bench/` — Benchmarking harness (reads from `bench/fixtures/conversations.py`)

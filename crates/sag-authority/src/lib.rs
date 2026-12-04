@@ -45,6 +45,7 @@
 //! Status: algebra implemented. Nothing in this crate grants, stores or
 //! checks authority at runtime; that is `sag-model` and `sag-runtime`.
 
+#![forbid(unsafe_code)]
 #![no_std]
 
 extern crate alloc;

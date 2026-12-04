@@ -41,6 +41,7 @@
 //! This is not a core crate: it depends on a crate from outside the
 //! workspace. It is still `no_std`.
 
+#![forbid(unsafe_code)]
 #![no_std]
 
 extern crate alloc;

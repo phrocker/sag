@@ -115,6 +115,7 @@
 //!
 //! `no_std + alloc`. No networking, WASM, database or credential code.
 
+#![forbid(unsafe_code)]
 #![no_std]
 
 extern crate alloc;

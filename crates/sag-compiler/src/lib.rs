@@ -30,6 +30,8 @@
 //!
 //! See `docs/language.md` for the whole language.
 
+#![forbid(unsafe_code)]
+
 mod evidence;
 mod lex;
 mod parse;
