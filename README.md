@@ -2,6 +2,29 @@
 
 A purpose-built protocol for structured inter-agent communication. Parse, validate, correlate, and compress multi-agent conversations — without an LLM in the loop.
 
+> **New: the authority stack (preview).** SAG is growing from a message
+> grammar into a way to declare who may do what in a multi-agent system
+> and to enforce it with signatures, so that an agent that has been
+> taken over, by a prompt injection or otherwise, still cannot do more
+> than its request allowed. It lives in `crates/` and is separate from
+> the Java and Python libraries described below.
+>
+> | To | Read |
+> |---|---|
+> | try it in ten minutes | [docs/guide.md](docs/guide.md) |
+> | know what is guaranteed, and what is not | [SECURITY.md](SECURITY.md) |
+> | write a system | [docs/language.md](docs/language.md), [examples/](examples/) |
+> | see the design | [docs/rfc/0001-authority-synthesis.md](docs/rfc/0001-authority-synthesis.md), [docs/rfc/0002-signed-artifacts.md](docs/rfc/0002-signed-artifacts.md) |
+> | see where the preview stands | [docs/SHIP.md](docs/SHIP.md) |
+>
+> ```text
+> cargo build --release -p sag-cli
+> ./target/release/sagc check examples/ledger_os.keyed.sag
+> cargo run -p sag-runtime --example ledger
+> ```
+>
+> It is a preview and has not been audited.
+
 ## The Problem
 
 Multi-agent systems need to exchange structured instructions: execute actions, query state, assert facts, emit events, handle errors. Today there are three ways to do this:

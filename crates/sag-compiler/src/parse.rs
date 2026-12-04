@@ -11,6 +11,8 @@ use sag_ir::{
 
 use crate::lex::{Diagnostic, Tok, Token};
 
+mod evidence;
+
 type Parsed<T> = Result<T, Diagnostic>;
 
 /// A label an operation yields, to be sorted into its order once both

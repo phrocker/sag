@@ -27,7 +27,7 @@ ALLOWED = {
     "sag-compiler": {"sag-system", "sag-ir", "sag-analysis", "sag-model", "sag-authority"},
     "sag-runtime": {"sag-authority", "sag-ir", "sag-model", "sag-protocol"},
     "sag-wasm": {"sag-runtime", "sag-model", "sag-ir", "sag-authority"},
-    "sag-cli": {"sag-compiler", "sag-protocol", "sag-ir", "sag-analysis", "sag-evidence"},
+    "sag-cli": {"sag-compiler", "sag-protocol", "sag-ir", "sag-analysis", "sag-evidence", "sag-model"},
     # A test instrument: a text interface to the model, for attacking it.
     "sag-arena": {"sag-authority", "sag-ir", "sag-model", "sag-evidence"},
     # Signature verification over canonical statements. Not core: it uses an external Ed25519 crate.

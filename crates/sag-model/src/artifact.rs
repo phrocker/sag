@@ -430,3 +430,54 @@ impl<'a> Verifier<'a> {
         Ok(verified)
     }
 }
+
+impl core::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Refusal::Missing(id) => write!(f, "it rests on artifact {id}, which was not supplied"),
+            Refusal::Misfiled(id) => write!(
+                f,
+                "artifact {id} was supplied under a name that is not its own"
+            ),
+            Refusal::TooDeep => write!(f, "its chain is longer than {MAX_DEPTH} steps"),
+            Refusal::UnknownOrigin => f.write_str("the system declares no such origin"),
+            Refusal::WrongEntry => f.write_str("its origin does not enter at this principal"),
+            Refusal::NoKey(principal) => write!(
+                f,
+                "`{}` would have to have signed, and the system declares no key for it",
+                principal.0
+            ),
+            Refusal::BadSignature(id) => {
+                write!(f, "artifact {id} does not carry its signer's signature")
+            }
+            Refusal::Expansion => f.write_str("a bound is larger than its step allows"),
+            Refusal::ExpiryExtended => {
+                f.write_str("an expiry is later than that of the step before it")
+            }
+            Refusal::ExpiryChanged => f.write_str("a narrowing or a join changed the expiry"),
+            Refusal::UnknownChannel => f.write_str("the system declares no such channel"),
+            Refusal::NotTheSender => {
+                f.write_str("the context sent from is not at the channel's sender")
+            }
+            Refusal::WrongRecipient => f.write_str("the channel does not lead to this principal"),
+            Refusal::VerbNotAllowed => f.write_str("the channel does not allow this verb"),
+            Refusal::WrongPrincipal => {
+                f.write_str("a narrowing or a join is at a principal other than its parent's")
+            }
+            Refusal::JoinTooSmall => f.write_str("a join of fewer than two contexts"),
+            Refusal::JoinAcrossRequests => {
+                f.write_str("a join of contexts from different requests")
+            }
+            Refusal::JoinAcrossPrincipals => {
+                f.write_str("a join of contexts at different principals")
+            }
+            Refusal::JoinNotDeclared => {
+                f.write_str("the system declares no join over these channels")
+            }
+            Refusal::JoinNotTheMeet => {
+                f.write_str("a join whose bound is not exactly what every joined context allows")
+            }
+            Refusal::Expired => f.write_str("it has expired"),
+        }
+    }
+}

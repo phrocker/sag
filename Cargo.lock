@@ -274,7 +274,7 @@ dependencies = [
 
 [[package]]
 name = "sag-analysis"
-version = "0.0.0"
+version = "0.1.0-preview.1"
 dependencies = [
  "sag-authority",
  "sag-ir",
@@ -283,7 +283,7 @@ dependencies = [
 
 [[package]]
 name = "sag-arena"
-version = "0.0.0"
+version = "0.1.0-preview.1"
 dependencies = [
  "sag-authority",
  "sag-evidence",
@@ -293,28 +293,31 @@ dependencies = [
 
 [[package]]
 name = "sag-authority"
-version = "0.0.0"
+version = "0.1.0-preview.1"
 
 [[package]]
 name = "sag-cli"
-version = "0.0.0"
+version = "0.1.0-preview.1"
 dependencies = [
+ "sag-authority",
  "sag-compiler",
  "sag-evidence",
  "sag-ir",
+ "sag-model",
 ]
 
 [[package]]
 name = "sag-compiler"
-version = "0.0.0"
+version = "0.1.0-preview.1"
 dependencies = [
  "sag-authority",
  "sag-ir",
+ "sag-model",
 ]
 
 [[package]]
 name = "sag-evidence"
-version = "0.0.0"
+version = "0.1.0-preview.1"
 dependencies = [
  "ed25519-dalek",
  "fips204",
@@ -325,14 +328,14 @@ dependencies = [
 
 [[package]]
 name = "sag-ir"
-version = "0.0.0"
+version = "0.1.0-preview.1"
 dependencies = [
  "sag-authority",
 ]
 
 [[package]]
 name = "sag-model"
-version = "0.0.0"
+version = "0.1.0-preview.1"
 dependencies = [
  "sag-authority",
  "sag-evidence",
@@ -341,14 +344,14 @@ dependencies = [
 
 [[package]]
 name = "sag-protocol"
-version = "0.0.0"
+version = "0.1.0-preview.1"
 dependencies = [
  "sag-syntax",
 ]
 
 [[package]]
 name = "sag-runtime"
-version = "0.0.0"
+version = "0.1.0-preview.1"
 dependencies = [
  "sag-authority",
  "sag-evidence",
@@ -358,11 +361,11 @@ dependencies = [
 
 [[package]]
 name = "sag-syntax"
-version = "0.0.0"
+version = "0.1.0-preview.1"
 
 [[package]]
 name = "sag-system"
-version = "0.0.0"
+version = "0.1.0-preview.1"
 dependencies = [
  "sag-authority",
  "sag-ir",
@@ -370,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "sag-wasm"
-version = "0.0.0"
+version = "0.1.0-preview.1"
 dependencies = [
  "sag-runtime",
 ]

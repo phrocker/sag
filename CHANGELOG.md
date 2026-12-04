@@ -1,0 +1,43 @@
+# Changelog
+
+This covers the Rust authority stack in `crates/`. The Java and Python
+libraries are versioned on their own.
+
+## 0.1.0-preview.1 (not yet released)
+
+The first preview. Formats and interfaces will change before 1.0.
+
+### What it does
+
+- **Authority algebra** (`sag-authority`): privileges with constraints
+  and gates; meet, order and admission.
+- **Netlist** (`sag-ir`): the declared system, its validation, a
+  canonical encoding and the SHA-256 digest that names it.
+- **Transition model** (`sag-model`): requests, contexts, approvals,
+  effects, integrity and confidentiality levels, declassifiers; the six
+  guarantees as checkable properties; a verifier for signed contexts.
+- **Signatures** (`sag-evidence`): hybrid Ed25519 + ML-DSA-65.
+- **Reference monitor** (`sag-runtime`): admits signed evidence and
+  approvals, and asks a resource only for effects every rule allows.
+- **System language** (`sag-compiler`): systems and evidence as text.
+- **`sagc`** (`sag-cli`): `check`, `digest`, `fmt`, `keygen`, `pubkey`,
+  `sign`, `verify`.
+
+### What stands behind it
+
+- Containment, no escalation and attribution are proved in Lean 4 for the
+  abstract model, with no axioms.
+- Injection containment, bounded release and approval integrity are
+  explored over about 128,000 states and checked by an independent
+  replay.
+- About 540 deliberately injected faults across seven crates must each
+  be caught by the tests, in CI.
+- An attacker holding every agent key is run against the verifier and
+  against the whole monitor.
+
+### Known limits
+
+See `SECURITY.md`. The ones that most affect use: one monitor per
+system; no journal, so a monitor must not be replaced while anything
+signed before is live; invariants are recorded and not yet checked; no
+independent audit.

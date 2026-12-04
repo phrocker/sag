@@ -17,7 +17,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.1.0-preview.1"
 edition = "2021"
 rust-version = "1.97"
 license = "MIT"
@@ -33,17 +33,17 @@ missing_docs = "warn"
 all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
-sag-syntax = { path = "crates/sag-syntax" }
-sag-protocol = { path = "crates/sag-protocol" }
-sag-authority = { path = "crates/sag-authority" }
-sag-ir = { path = "crates/sag-ir" }
-sag-model = { path = "crates/sag-model" }
-sag-system = { path = "crates/sag-system" }
-sag-analysis = { path = "crates/sag-analysis" }
-sag-compiler = { path = "crates/sag-compiler" }
-sag-runtime = { path = "crates/sag-runtime" }
-sag-wasm = { path = "crates/sag-wasm" }
-sag-evidence = { path = "crates/sag-evidence" }
+sag-syntax = { path = "crates/sag-syntax", version = "=0.1.0-preview.1" }
+sag-protocol = { path = "crates/sag-protocol", version = "=0.1.0-preview.1" }
+sag-authority = { path = "crates/sag-authority", version = "=0.1.0-preview.1" }
+sag-ir = { path = "crates/sag-ir", version = "=0.1.0-preview.1" }
+sag-model = { path = "crates/sag-model", version = "=0.1.0-preview.1" }
+sag-system = { path = "crates/sag-system", version = "=0.1.0-preview.1" }
+sag-analysis = { path = "crates/sag-analysis", version = "=0.1.0-preview.1" }
+sag-compiler = { path = "crates/sag-compiler", version = "=0.1.0-preview.1" }
+sag-runtime = { path = "crates/sag-runtime", version = "=0.1.0-preview.1" }
+sag-wasm = { path = "crates/sag-wasm", version = "=0.1.0-preview.1" }
+sag-evidence = { path = "crates/sag-evidence", version = "=0.1.0-preview.1" }
 
 # The model tests explore tens of thousands of states and hash and verify
 # in each. Unoptimized they take minutes.

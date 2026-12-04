@@ -40,6 +40,11 @@
 //! - State is in memory. After [`Monitor::restart`] every request that
 //!   existed is dead and cannot be admitted again; nothing is recovered
 //!   from a journal.
+//! - A new monitor process remembers nothing of the one before it, so
+//!   evidence and approvals that have not expired could be presented to
+//!   it again. Replace a monitor only once everything signed before has
+//!   expired, or raise the system's version, which changes its digest and
+//!   voids every earlier signature.
 //! - A [`Resource`] is trusted to do what it is asked and to report
 //!   honestly. The monitor decides whether to ask.
 //! - The monitor is not hardened against a caller that can corrupt its

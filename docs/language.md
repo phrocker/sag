@@ -215,3 +215,42 @@ The secret file holds two 32-byte seeds and is created readable by its
 owner only. `keygen` never writes over an existing file. Paste the printed
 `key` line into the principal. The system's digest covers every key, so
 changing a key makes a different system.
+
+## Evidence files
+
+Evidence is the chain of signed steps that carried a request from its
+origin to where it is. It is written in the same text conventions, in a
+file of its own. `sagc sign` signs the artifacts in a file that have no
+signature yet, and `sagc verify` checks every artifact against a system.
+[guide.md](guide.md) walks through both.
+
+```text
+EVIDENCE FOR "<the system's digest, 64 hex digits>";
+
+# <the artifact's name; written by the tool, ignored when read>
+ARTIFACT {
+  ORIGINATE operator-request NONCE 1;
+  AT Analyst;
+  MAY Ledger.read WHERE account in {"acct-7"};
+  EXPIRES 4000000000;
+  SIGNATURE "<hex>";
+}
+```
+
+An artifact has exactly one step, one `AT` and one `EXPIRES`, any number
+of `MAY` lines (privileges, written as everywhere else), and a
+`SIGNATURE` once it is signed. The items may come in any order.
+
+| Step | Meaning | Signed by |
+|---|---|---|
+| `ORIGINATE <origin> NONCE <n>` | a request enters at the origin's entry | the origin's principal |
+| `CONTINUE "<parent>" OVER <channel> DO <verb>` | the context is sent on | the sender |
+| `ATTENUATE "<parent>"` | the context gives up some of what it holds | the holder |
+| `JOIN "<parent>", "<parent>", ...` | branches of one request are combined | the holder |
+
+A parent is named by the 64 hex digits of its artifact's name. An
+artifact's name covers every field except the signature. `EXPIRES` and
+`NONCE` are whole numbers up to 9223372036854775807.
+
+Reading a file verifies nothing. Only `sagc verify`, or the library's
+verifier, says whether an artifact holds.
