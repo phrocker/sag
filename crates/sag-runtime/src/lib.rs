@@ -351,6 +351,9 @@ impl Monitor {
             Ok(outcome) => Ok(outcome),
             Err(why) => {
                 // Do not leave a reservation behind that nobody asked for.
+                // Nothing changes between the reservation and the dispatch
+                // just above, so today the model cannot admit one and
+                // refuse the other; this is here in case that changes.
                 let holder = self.admitted.get(&request.context).copied();
                 if let Some(context) = holder {
                     self.state.apply(Event::Release { effect, context }).ok();

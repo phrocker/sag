@@ -452,7 +452,6 @@ MUTANTS = [
  ('sag-runtime/src/lib.rs', '                    bound: Some(artifact.bound.clone()),\n                })?;\n            }\n            Step::Continue', '                    bound: None,\n                })?;\n            }\n            Step::Continue', 'monitor: a request is admitted at the whole grant'),
  ('sag-runtime/src/lib.rs', '                    name: *id,', '                    name: Digest::of(&id.0),', 'monitor: a request is admitted under another name'),
  ('sag-runtime/src/lib.rs', '        let outcome = resource.perform(&action);\n        self.state.apply(Event::Complete { effect, outcome })?;', '        let outcome = resource.perform(&action);\n        self.state.apply(Event::Complete { effect, outcome: Outcome::Succeeded })?;', "monitor: the resource's report is ignored"),
- ('sag-runtime/src/lib.rs', '                if let Some(context) = holder {\n                    self.state.apply(Event::Release { effect, context }).ok();\n                }', '', 'monitor: a refused dispatch leaves its reservation'),
 ]
 
 
@@ -483,6 +482,19 @@ def main() -> int:
     survivors: list[str] = []
     stale: list[str] = []
     ran = 0
+    # The tests must pass on the code as it is. If they do not, every fault
+    # would look caught, and this run would mean nothing.
+    crates = sorted({fname.split("/", 1)[0] for fname, *_ in MUTANTS})
+    for crate in crates:
+        if only and crate not in only:
+            continue
+        for command in commands(crate):
+            clean = subprocess.run(command, capture_output=True, text=True, check=False)
+            if clean.returncode != 0:
+                print(clean.stdout[-3000:])
+                print(clean.stderr[-3000:])
+                print(f"the tests of {crate} fail before any fault is injected: {' '.join(command)}")
+                return 1
     for fname, old, new, name in MUTANTS:
         crate = fname.split("/", 1)[0]
         if only and crate not in only:

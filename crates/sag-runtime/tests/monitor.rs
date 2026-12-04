@@ -397,6 +397,176 @@ fn the_clock_only_goes_forward_and_expiry_is_enforced_against_it() {
 }
 
 #[test]
+fn a_message_that_has_expired_is_not_admitted() {
+    let n = ledger_os().validate().unwrap();
+    let system = n.digest();
+    let mut e = Evidence::new();
+    let analyst = origin(&n, &mut e, 1, 100);
+    let step = Step::Continue {
+        parent: analyst,
+        channel: "analyst-to-writer".into(),
+        verb: "propose".into(),
+    };
+    let bound = grant(&n).meet(n.carry(&"analyst-to-writer".into()).unwrap());
+    let brief = sealed(&system, step, "Writer", bound, 40, "Analyst");
+    let brief = file(&mut e, &system, brief);
+    let mut m = monitor(&n);
+    m.admit(&e, &analyst).unwrap();
+    m.advance_to(41).unwrap();
+    assert_eq!(
+        m.admit(&e, &brief),
+        Err(Refused::Evidence(Refusal::Expired))
+    );
+    assert!(m.context(&brief).is_none());
+    assert_eq!(m.state().contexts().len(), 1);
+}
+
+#[test]
+fn a_request_to_act_is_for_one_context() {
+    // The writer has two contexts on one request. A request it signed for
+    // one is no use in the other.
+    let n = ledger_os().validate().unwrap();
+    let system = n.digest();
+    let (mut m, mut e, analyst, writer) = at_writer(&n);
+    let held = e[&writer].bound.clone();
+    let narrowed = sealed(
+        &system,
+        Step::Attenuate { parent: writer },
+        "Writer",
+        held,
+        100,
+        "Writer",
+    );
+    let narrowed = file(&mut e, &system, narrowed);
+    m.admit(&e, &narrowed).unwrap();
+    let mut ledger = Recorder::new();
+    let a = approve(
+        &mut m,
+        "CommitGate",
+        "Approver",
+        &analyst,
+        &append("acct-7"),
+        60,
+        1,
+        "Approver",
+    )
+    .unwrap();
+    let for_one = ask(
+        &m,
+        writer,
+        append("acct-7"),
+        &[("CommitGate", a)],
+        1,
+        "Writer",
+    );
+    let in_the_other = Request {
+        context: narrowed,
+        ..for_one.clone()
+    };
+    assert_eq!(m.act(&in_the_other, &mut ledger), Err(Refused::NotTheActor));
+    assert!(ledger.performed.is_empty());
+    assert_eq!(m.act(&for_one, &mut ledger), Ok(Outcome::Succeeded));
+}
+
+#[test]
+fn the_request_statement_names_every_field_and_is_pinned() {
+    let base = Request {
+        context: Digest([1; 32]),
+        action: append("acct-7"),
+        approvals: [("CommitGate".into(), ApprovalId(3))].into(),
+        nonce: 5,
+        signature: Vec::new(),
+    };
+    let system = Digest([9; 32]);
+    let variants: Vec<(&str, Vec<u8>)> = vec![
+        ("the original", base.statement(&system)),
+        ("another system", base.statement(&Digest([8; 32]))),
+        (
+            "another context",
+            Request {
+                context: Digest([2; 32]),
+                ..base.clone()
+            }
+            .statement(&system),
+        ),
+        (
+            "another action",
+            Request {
+                action: append("acct-9"),
+                ..base.clone()
+            }
+            .statement(&system),
+        ),
+        (
+            "no approvals",
+            Request {
+                approvals: BTreeMap::new(),
+                ..base.clone()
+            }
+            .statement(&system),
+        ),
+        (
+            "another approval",
+            Request {
+                approvals: [("CommitGate".into(), ApprovalId(4))].into(),
+                ..base.clone()
+            }
+            .statement(&system),
+        ),
+        (
+            "the approval at another gate",
+            Request {
+                approvals: [("ReviewGate".into(), ApprovalId(3))].into(),
+                ..base.clone()
+            }
+            .statement(&system),
+        ),
+        (
+            "another nonce",
+            Request {
+                nonce: 6,
+                ..base.clone()
+            }
+            .statement(&system),
+        ),
+        (
+            "approval number and nonce swapped",
+            Request {
+                approvals: [("CommitGate".into(), ApprovalId(5))].into(),
+                nonce: 3,
+                ..base.clone()
+            }
+            .statement(&system),
+        ),
+    ];
+    for (i, (a, x)) in variants.iter().enumerate() {
+        for (b, y) in &variants[i + 1..] {
+            assert_ne!(x, y, "{a} and {b} are the same statement");
+        }
+    }
+    // The signature is not part of what is signed.
+    let signed = Request {
+        signature: vec![1, 2, 3],
+        ..base.clone()
+    };
+    assert_eq!(signed.statement(&system), variants[0].1);
+    for other in [
+        sag_model::APPROVAL_DOMAIN,
+        sag_model::artifact::CONTEXT_DOMAIN,
+        sag_ir::encode::NETLIST_DOMAIN,
+        sag_model::REQUEST_DOMAIN,
+    ] {
+        assert!(!variants[0].1.starts_with(other) && !other.starts_with(ACT_DOMAIN));
+    }
+    // Pinned: a change here means every request signed before stops
+    // verifying. It must only ever change on purpose.
+    assert_eq!(
+        Digest::of(&variants[0].1).to_string(),
+        "1c39c20d72b5c37eeedf947034941aaa9263202a95466e03ce300f87ae7ae4e9"
+    );
+}
+
+#[test]
 fn after_a_restart_every_request_is_dead_and_stays_dead() {
     let n = ledger_os().validate().unwrap();
     let (mut m, e, analyst, writer) = at_writer(&n);

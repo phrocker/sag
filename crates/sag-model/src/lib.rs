@@ -128,5 +128,5 @@ pub use accept::{accept, Candidate, Reject};
 pub use state::{
     approval_statement, default_request_name, step, Approval, ApprovalId, ApprovalUse, Context,
     ContextId, Domain, Effect, EffectId, EffectStatus, Event, LineageId, Outcome, Stamp, State,
-    Verify, Via, Violation, APPROVAL_DOMAIN,
+    Verify, Via, Violation, APPROVAL_DOMAIN, REQUEST_DOMAIN,
 };
