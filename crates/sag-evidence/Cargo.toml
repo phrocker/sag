@@ -17,7 +17,7 @@ sag-authority.workspace = true
 sag-ir.workspace = true
 # Ed25519. No default features: no std, no precomputed tables. `zeroize`
 # wipes a signing key when it is dropped.
-ed25519-dalek = { version = "2", default-features = false, features = ["zeroize"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["zeroize"] }
 # ML-DSA (FIPS 204), the post-quantum half of a hybrid signature.
 ml-dsa = { version = "0.1", default-features = false }
 
