@@ -21,3 +21,4 @@ sag-authority.workspace = true
 sag-ir.workspace = true
 sag-model.workspace = true
 sag-evidence.workspace = true
+sag-runtime.workspace = true

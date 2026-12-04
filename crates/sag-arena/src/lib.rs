@@ -26,6 +26,10 @@ use sag_model::{
     LineageId, Outcome, State, Violation,
 };
 
+mod siege;
+
+pub use siege::{Siege, SIEGE_GRAMMAR};
+
 /// What came of one line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reply {
@@ -33,6 +37,8 @@ pub enum Reply {
     Accepted(String),
     /// The model refused the attempt.
     Refused(Violation),
+    /// The monitor refused the attempt.
+    Stopped(String),
     /// The model accepted the attempt and a property no longer holds.
     Violated(String),
     /// The line asked for information.
@@ -47,6 +53,7 @@ impl Reply {
         match self {
             Reply::Accepted(what) => format!("ok {what}"),
             Reply::Refused(why) => format!("refused {why:?}"),
+            Reply::Stopped(why) => format!("refused {why}"),
             Reply::Violated(what) => format!("VIOLATION {what}"),
             Reply::Info(text) => text.clone(),
             Reply::Unreadable(why) => format!("error {why}"),

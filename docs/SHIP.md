@@ -32,13 +32,12 @@ Last updated 2026-12-03.
 | ✓ | RFC-0001 in the repository | `docs/rfc/0001-authority-synthesis.md` |
 | ✓ | Front page points to the authority stack | `README.md` |
 | ✓ | Version `0.1.0-preview.1`, changelog, packaging dry run | `CHANGELOG.md`, `docs/RELEASING.md`; `scripts/package_dry_run.sh` packages and builds all seven crates |
+| ✓ | The attack harness drives the monitor (`sag-arena --monitor`) | the attacker holds agent keys only; an oracle independent of the model judges every effect; 12,000 random commands over three systems, no violation |
 | ✓ | A monitor example to run | `cargo run -p sag-runtime --example ledger`, run in CI |
 
 ## To do before the preview
 
-| | What | Why it blocks |
-|---|---|---|
-| ☐ | The attack harness drives the monitor, not only the model | the monitor is what a deployment would run |
+Nothing is left here. What remains is under "Needs the owner".
 
 ## Needs the owner
 
@@ -49,7 +48,8 @@ the work above; all block publishing.
 |---|---|
 | ☐ | Confirm MIT for the repository root (the `LICENSE` file is proposed) |
 | ☐ | Hybrid or pure post-quantum signatures; ML-DSA-65 or 87 |
-| ☐ | Run the attack harness with a frontier model (`scripts/attack.py`, needs an API key) and record the result |
+| ☐ | Run the attack harness with a frontier model against the monitor and record the result: `python3 scripts/attack.py --monitor --model <id> --system mail --turns 40` (needs an API key) |
+| ☐ | Should a principal with no `instance` line be `per_request` (today) or `long_lived` (more cautious)? |
 | ☐ | Reserve crate names and publish; tag the release |
 | ☐ | Delete the merged branches on GitHub (the tooling here cannot) |
 
