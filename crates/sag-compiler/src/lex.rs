@@ -46,6 +46,22 @@ const SYMBOLS: [&str; 13] = [
     "->", ">=", "..", "{", "}", "(", ")", ";", ":", ",", ".", "<", "=",
 ];
 
+/// Whether a character would let the text a person reviews differ from
+/// the text that is compiled: control characters other than the usual
+/// white space, characters that reorder what is displayed, and characters
+/// with no width.
+fn hidden(c: char) -> bool {
+    (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        || matches!(
+            c,
+            '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
+}
+
 pub(crate) fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
     let chars: Vec<char> = source.chars().collect();
     let mut out = Vec::new();
@@ -55,6 +71,27 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
         column,
         message: message.to_string(),
     };
+    // Before anything else, and everywhere: a comment or a string is no
+    // place to hide a character either.
+    let (mut l, mut col) = (1usize, 1usize);
+    for &c in &chars {
+        if hidden(c) {
+            return Err(fail(
+                l,
+                col,
+                &format!(
+                    "the character U+{:04X} cannot be seen, or changes the order text is shown in; it is not allowed anywhere, comments and strings included",
+                    c as u32
+                ),
+            ));
+        }
+        if c == '\n' {
+            l += 1;
+            col = 1;
+        } else {
+            col += 1;
+        }
+    }
     while i < chars.len() {
         let c = chars[i];
         let (at_line, at_column) = (line, column);

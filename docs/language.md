@@ -25,6 +25,12 @@ for use.
   `\\` is a backslash; no other escape exists.
 - A number is a 64-bit integer, with an optional leading `-`.
 - Layout does not matter. Declarations may come in any order.
+- Characters that cannot be seen or that reorder what is displayed are
+  refused wherever they appear, comments and strings included: control
+  codes other than tab and line ends, zero-width characters, and the
+  bidirectional marks and overrides. What a reviewer reads is then what
+  is compiled. Letters that merely look alike (a Cyrillic `а` in a
+  string) are not detected; names outside strings are ASCII only.
 
 ## Declarations
 

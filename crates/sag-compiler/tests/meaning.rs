@@ -404,6 +404,39 @@ fn layout_and_comments_do_not_matter() {
 }
 
 #[test]
+fn text_that_cannot_be_reviewed_is_refused() {
+    // A reviewer must see what the compiler sees. Characters that reorder
+    // the display, have no width, or are control codes are refused
+    // wherever they are, including where they would otherwise be ignored.
+    let hidden = [
+        '\u{202E}', '\u{202A}', '\u{202D}', '\u{2066}', '\u{2067}', '\u{2069}', '\u{200E}',
+        '\u{200F}', '\u{061C}', '\u{200B}', '\u{200D}', '\u{2060}', '\u{FEFF}', '\u{0000}',
+        '\u{0007}', '\u{001B}', '\u{007F}', '\u{0085}', '\u{000B}', '\u{000C}',
+    ];
+    for c in hidden {
+        for text in [
+            format!("SYSTEM S VERSION 1;\n# a comment {c} here\n"),
+            format!("SYSTEM S VERSION 1;\n// a comment {c}"),
+            format!("SYSTEM S VERSION 1;\nBIND A -> R.o WHERE p prefix \"x{c}y\";"),
+            format!("SYSTEM S VERSION 1;\n{c}"),
+            format!("{c}SYSTEM S VERSION 1;"),
+        ] {
+            let d = compile(&text).expect_err(&format!("U+{:04X} accepted", c as u32));
+            assert!(d.message.contains(&format!("U+{:04X}", c as u32)), "{d}");
+            assert!(d.message.contains("not allowed"));
+        }
+    }
+    let d = compile("SYSTEM S VERSION 1;\n# ab\u{202E}").unwrap_err();
+    assert_eq!((d.line, d.column), (2, 5));
+    // Ordinary text in other scripts is fine in strings and comments.
+    let n = compile(
+        "SYSTEM S VERSION 1; # schön, 日本語\r\n\tBIND A -> R.o WHERE p prefix \"naïve 日本\";",
+    )
+    .unwrap();
+    assert_eq!(compile(&print(&n)).unwrap(), n);
+}
+
+#[test]
 fn the_lexer_refuses_with_a_place() {
     let at = |text: &str| {
         let d = compile(text).unwrap_err();

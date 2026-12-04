@@ -526,6 +526,13 @@ MUTANTS = [
  ('sag-cli/src/main.rs', 'let valid = netlist.clone().validate().map_err(|errors| {', 'let valid = netlist.clone().validate().or_else(|_| sag_ir::examples::ledger_os().validate()).map_err(|errors| {', 'sagc: an invalid system is given a digest'),
  ('sag-cli/src/main.rs', 'status: 2,', 'status: 1,', 'sagc: misuse looks like refusal'),
  ('sag-cli/src/main.rs', '.filter(|(_, p)| p.key.is_none())', '.filter(|(_, p)| p.key.is_some())', 'sagc: the keyless note names the keyed'),
+ ('sag-compiler/src/lex.rs', '        if hidden(c) {', '        if false {', 'language: hidden characters are accepted'),
+ ('sag-compiler/src/lex.rs', "    (c.is_control() && !matches!(c, '\\n' | '\\r' | '\\t'))\n        || matches!(", '    false\n        || matches!(', 'language: control characters are accepted'),
+ ('sag-compiler/src/lex.rs', "| '\\u{202A}'..='\\u{202E}'", '', 'language: bidirectional overrides are accepted'),
+ ('sag-compiler/src/lex.rs', "| '\\u{2060}'..='\\u{2069}'", '', 'language: bidirectional isolates are accepted'),
+ ('sag-compiler/src/lex.rs', "| '\\u{200B}'..='\\u{200F}'", '', 'language: zero-width characters and marks are accepted'),
+ ('sag-compiler/src/lex.rs', "| '\\u{FEFF}'", '', 'language: a byte order mark is accepted'),
+ ('sag-compiler/src/lex.rs', "'\\u{061C}'\n                | ", '', 'language: the Arabic letter mark is accepted'),
 ]
 
 
