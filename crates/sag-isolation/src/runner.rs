@@ -17,6 +17,15 @@ use crate::host::{self, Proxy, Sources};
 use crate::policy::{self, Cidr, EgressPolicy};
 use crate::system::{self, Roles};
 
+/// The shortest life a runner may be given.
+pub const MIN_LIFETIME: Duration = Duration::from_secs(60);
+/// The longest life a runner may be given.
+pub const MAX_LIFETIME: Duration = Duration::from_secs(7 * 86_400);
+/// Public addresses that answer on port 443 and that a locked runner must
+/// not reach unless its policy allows them. With the install sources, they
+/// are what the lock is tested against from the machine.
+pub const CANARIES: [Ipv4Addr; 2] = [Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(8, 8, 8, 8)];
+
 /// Signs statements as one principal.
 pub trait Sign {
     /// The signature over `statement`.
@@ -68,9 +77,14 @@ pub struct RunSpec {
 impl RunSpec {
     /// The specification as text, the same for equal specifications. This
     /// is what an approver is shown and what the approval is bound to.
-    pub fn canonical(&self, sources: &Sources) -> String {
+    ///
+    /// `cloud` is the provider's own line about where and of what the
+    /// machine is made, and `management` the ranges that may connect to it.
+    pub fn canonical(&self, sources: &Sources, cloud: &str, management: &[Cidr]) -> String {
+        let management: Vec<String> = management.iter().map(Cidr::to_string).collect();
         format!(
-            "sag-run-spec v1\nregion {}\nzone {}\ntools {}\nmax-lifetime-seconds {}\ninstall-hosts {}\ninstall-mirror-suffixes {}\n",
+            "sag-run-spec v2\ncloud {cloud}\nmanagement {}\nregion {}\nzone {}\ntools {}\nmax-lifetime-seconds {}\ninstall-hosts {}\ninstall-mirror-suffixes {}\n",
+            management.join(","),
             self.placement.region,
             self.placement.zone,
             self.tools.join(","),
@@ -98,6 +112,11 @@ pub enum Error {
     NotLocked,
     /// No runner of that name is known here.
     UnknownRun(String),
+    /// The specification cannot be used: why.
+    BadSpec(String),
+    /// The engagement's request has expired or been revoked, so nothing
+    /// more is done under it.
+    RequestEnded,
     /// The run's name is not one this crate makes.
     BadRunId(String),
     /// The system, the evidence or a request does not fit.
@@ -137,6 +156,11 @@ impl fmt::Display for Error {
         match self {
             Error::NotLocked => f.write_str("egress must be locked before anything is run"),
             Error::UnknownRun(id) => write!(f, "no runner called {id} is known here"),
+            Error::BadSpec(why) => write!(f, "the specification cannot be used: {why}"),
+            Error::RequestEnded => write!(
+                f,
+                "the engagement's request has expired or been revoked; only destroy remains, under a new request"
+            ),
             Error::BadRunId(id) => write!(f, "{id} is not the name of a run"),
             Error::System(why) => f.write_str(why),
             Error::NotApproved { step, why } => write!(f, "{step} was not approved: {why}"),
@@ -271,6 +295,9 @@ impl Config {
 struct Run {
     placement: Placement,
     locked: bool,
+    /// The install sources that were opened while tools were installed.
+    /// After the lock they must be closed again, and the lock checks it.
+    opened: Vec<IpAddr>,
 }
 
 /// The names of everything that belongs to one run.
@@ -279,12 +306,15 @@ struct Names {
 }
 
 impl Names {
-    fn of(id: &str) -> Result<Self, Error> {
+    /// The names of the run `id` under the system `system`. The system is
+    /// part of every name, so a runner can only ever name, and so only
+    /// ever delete, what belongs to its own engagement.
+    fn of(system: &Digest, id: &str) -> Result<Self, Error> {
         // Twelve hex digits and nothing else. Teardown deletes by this
         // prefix, so a name this crate did not make must never get here.
         if id.len() == 12 && id.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) {
             Ok(Names {
-                prefix: format!("sagrun-{id}"),
+                prefix: format!("sagrun-{}-{id}", hex(&system.0[..4])),
             })
         } else {
             Err(Error::BadRunId(id.to_string()))
@@ -414,6 +444,29 @@ impl<C: Cloud> Runner<C> {
     /// The digest of the system this runner is bound to.
     pub fn system(&self) -> Digest {
         self.netlist.digest()
+    }
+
+    /// The beginning of the name of everything that belongs to the run
+    /// `id`: `sagrun-`, eight hex digits of the system's digest, and the
+    /// id. The network is this with `-net`, the machine with `-vm`.
+    pub fn prefix(&self, id: &str) -> Result<String, Error> {
+        Names::of(&self.netlist.digest(), id).map(|n| n.prefix)
+    }
+
+    /// Whether the engagement's request may still be acted under, by the
+    /// monitor's reckoning at the present time.
+    fn live(&mut self) -> Result<(), Error> {
+        let now = (self.clock)().max(self.monitor.now());
+        let valid = self.monitor.advance_to(now).is_ok()
+            && self
+                .monitor
+                .context(&self.request)
+                .is_some_and(|id| self.monitor.state().is_valid(id));
+        if valid {
+            Ok(())
+        } else {
+            Err(Error::RequestEnded)
+        }
     }
 
     /// The cloud, to look at.
@@ -546,9 +599,21 @@ impl<C: Cloud> Runner<C> {
                 })
             }
             Err(why) => {
-                record.outcome = format!("refused: {why:?}");
-                self.records.push(record);
-                Err(refused(format!("{why:?}")))
+                // If the work ran and the monitor then refused to record
+                // it, what the work did still happened: report that, not
+                // the refusal, so that nothing made is lost track of.
+                match resource.result.take() {
+                    Some(result) => {
+                        record.outcome = format!("performed, then refused: {why:?}");
+                        self.records.push(record);
+                        result
+                    }
+                    None => {
+                        record.outcome = format!("refused: {why:?}");
+                        self.records.push(record);
+                        Err(refused(format!("{why:?}")))
+                    }
+                }
             }
         }
     }
@@ -568,18 +633,52 @@ impl<C: Cloud> Runner<C> {
         }
         sources.hosts.sort();
         sources.hosts.dedup();
-        let detail = spec.canonical(&sources);
+        // What the approver reads is made of lines, so nothing in it may
+        // hold a line break, and a placement goes into names and commands.
+        let plain = |s: &str| {
+            !s.is_empty()
+                && s.len() <= 40
+                && s.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        };
+        if !plain(&spec.placement.region) || !plain(&spec.placement.zone) {
+            return Err(Error::BadSpec(
+                "the region and zone must be lower-case letters, digits and hyphens".into(),
+            ));
+        }
+        if spec.max_lifetime < MIN_LIFETIME || spec.max_lifetime > MAX_LIFETIME {
+            return Err(Error::BadSpec(format!(
+                "the lifetime must be between {} seconds and {} days",
+                MIN_LIFETIME.as_secs(),
+                MAX_LIFETIME.as_secs() / 86_400
+            )));
+        }
+        let cloud_line = self.cloud.describe();
+        if cloud_line.contains(['\n', '\r']) {
+            return Err(Error::System(
+                "the cloud's description of itself holds a line break".into(),
+            ));
+        }
+        let detail = spec.canonical(&sources, &cloud_line, &self.config.management);
         let system = self.netlist.digest();
         // The run's name: new for every run, and tied to the system and
         // the request it is made under.
+        // Randomness from the operating system is part of it, so that two
+        // controllers for one request never arrive at the same name.
+        let random = {
+            use std::hash::{BuildHasher, Hasher};
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write_u64(self.nonce);
+            h.finish()
+        };
         let seed = format!(
-            "{system} {} {} {}",
+            "{system} {} {} {} {random}",
             self.request,
             self.nonce,
             (self.clock)()
         );
         let id = hex(&Digest::of(seed.as_bytes()).0[..6]);
-        let names = Names::of(&id)?;
+        let names = Names::of(&system, &id)?;
         let description = format!("SAG runner {id} for system {system}");
         let labels = BTreeMap::from([
             ("sag-run".to_string(), id.clone()),
@@ -594,9 +693,22 @@ impl<C: Cloud> Runner<C> {
         let placement = spec.placement.clone();
         let max_lifetime = spec.max_lifetime;
         let spec_digest = Digest::of(detail.as_bytes()).to_string();
-        let work = move |cloud: &mut C| -> (Outcome, Result<(), Error>) {
-            let made = (|| -> Result<(), CloudError> {
-                cloud.create_network(&names.network(), &description)?;
+        let work = move |cloud: &mut C| -> (Outcome, Result<Vec<IpAddr>, Error>) {
+            // The network comes first and its name is the run's. If it
+            // cannot be made, nothing of this run exists, and anything
+            // that does exist under the name is someone else's: it is
+            // left alone.
+            if let Err(error) = cloud.create_network(&names.network(), &description) {
+                return (
+                    Outcome::Refused,
+                    Err(Error::Cloud {
+                        step: system::PROVISION.to_string(),
+                        error,
+                        left_behind: Vec::new(),
+                    }),
+                );
+            }
+            let made = (|| -> Result<Vec<IpAddr>, CloudError> {
                 let range = Cidr::new(IpAddr::V4(Ipv4Addr::new(10, 250, 0, 0)), 28).expect("a /28");
                 cloud.create_subnet(
                     &names.subnet(),
@@ -638,7 +750,7 @@ impl<C: Cloud> Runner<C> {
                     ));
                 }
                 if tools.is_empty() {
-                    return Ok(());
+                    return Ok(Vec::new());
                 }
                 let script = host::resolve_script(&sources).ok_or_else(|| {
                     CloudError("an install host cannot be written in a script".into())
@@ -676,10 +788,10 @@ impl<C: Cloud> Runner<C> {
                         )));
                     }
                 }
-                Ok(())
+                Ok(addresses)
             })();
             match made {
-                Ok(()) => (Outcome::Succeeded, Ok(())),
+                Ok(opened) => (Outcome::Succeeded, Ok(opened)),
                 Err(error) => {
                     // Undo it: a failed provision leaves nothing, or says
                     // exactly what it left.
@@ -702,7 +814,7 @@ impl<C: Cloud> Runner<C> {
                 }
             }
         };
-        self.gated(
+        let opened = self.gated(
             system::PROVISION,
             &id,
             &[("run", &id), ("spec", &spec_digest)],
@@ -714,6 +826,7 @@ impl<C: Cloud> Runner<C> {
             Run {
                 placement: spec.placement.clone(),
                 locked: false,
+                opened,
             },
         );
         Ok(RunHandle {
@@ -734,17 +847,29 @@ impl<C: Cloud> Runner<C> {
         policy: &EgressPolicy,
         proxy: &Proxy,
     ) -> Result<(), Error> {
-        let names = Names::of(run)?;
-        let placement = self
+        let names = Names::of(&self.netlist.digest(), run)?;
+        let known = self
             .runs
             .get(run)
-            .ok_or_else(|| Error::UnknownRun(run.to_string()))?
-            .placement
-            .clone();
+            .ok_or_else(|| Error::UnknownRun(run.to_string()))?;
+        let placement = known.placement.clone();
+        // What the machine will be asked to try, as root, and must fail
+        // at: everything that was open during the install and is not in
+        // the policy, and addresses that always answer.
+        let mut must_fail: Vec<IpAddr> = known
+            .opened
+            .iter()
+            .copied()
+            .chain(CANARIES.map(IpAddr::V4))
+            .filter(|ip| !policy.permits(*ip))
+            .collect();
+        must_fail.sort();
+        must_fail.dedup();
         // The policy is applied as given. It is refused, not adjusted, if
         // it would leave the metadata address open at the cloud's firewall.
         let metadata = IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254));
-        if policy.permits(metadata) {
+        let mapped = IpAddr::V6(Ipv4Addr::new(169, 254, 169, 254).to_ipv6_mapped());
+        if policy.permits(metadata) || policy.permits(mapped) {
             return Err(Error::UnsafePolicy(
                 "it allows 169.254.169.254, the cloud's metadata address".into(),
             ));
@@ -752,7 +877,11 @@ impl<C: Cloud> Runner<C> {
         let start = host::proxy_script(proxy).ok_or_else(|| {
             Error::System("a proxy argument cannot be written in a script".into())
         })?;
-        let detail = policy.canonical();
+        // The approver is shown the proxy as well as the policy: its
+        // program and rules by digest, its arguments in full.
+        let proxy_text = host::proxy_canonical(proxy);
+        let proxy_digest = Digest::of(proxy_text.as_bytes()).to_string();
+        let detail = format!("{}{proxy_text}", policy.canonical());
         let digest = policy.digest().to_string();
         let rules = policy::locked(&names.rules(), policy);
         let proxy = proxy.clone();
@@ -773,13 +902,13 @@ impl<C: Cloud> Runner<C> {
                 cloud.upload(
                     &machine,
                     &placement,
-                    &host::proxy_binary_path(),
+                    &host::proxy_binary_upload_path(),
                     &proxy.binary,
                 )?;
                 cloud.upload(
                     &machine,
                     &placement,
-                    &host::proxy_scope_path(),
+                    &host::proxy_scope_upload_path(),
                     &proxy.scope,
                 )?;
                 let started = cloud.run(&machine, &placement, &start, Duration::from_secs(90))?;
@@ -792,7 +921,7 @@ impl<C: Cloud> Runner<C> {
                 let checked = cloud.run(
                     &machine,
                     &placement,
-                    &host::verify_script(),
+                    &host::verify_script(&must_fail),
                     Duration::from_secs(60),
                 )?;
                 if !checked.succeeded() || !checked.stdout.contains(host::LOCK_VERIFIED) {
@@ -822,7 +951,7 @@ impl<C: Cloud> Runner<C> {
         self.gated(
             system::LOCK_EGRESS,
             run,
-            &[("policy", &digest), ("run", run)],
+            &[("policy", &digest), ("proxy", &proxy_digest), ("run", run)],
             detail,
             Box::new(work),
         )?;
@@ -842,7 +971,7 @@ impl<C: Cloud> Runner<C> {
         args: &[String],
         timeout: Duration,
     ) -> Result<Output, Error> {
-        let names = Names::of(run)?;
+        let names = Names::of(&self.netlist.digest(), run)?;
         let known = self
             .runs
             .get(run)
@@ -850,15 +979,18 @@ impl<C: Cloud> Runner<C> {
         if !known.locked {
             return Err(Error::NotLocked);
         }
+        let placement = known.placement.clone();
+        // No signature is asked for a command, but it is still done under
+        // the engagement's request, and not after that has ended.
+        self.live()?;
         let script = host::command_script(program, args, timeout)
             .ok_or_else(|| Error::System("the command cannot be written in a script".into()))?;
-        let placement = known.placement.clone();
         self.cloud
             .run(
                 &names.instance(),
                 &placement,
                 &script,
-                timeout + Duration::from_secs(30),
+                timeout.saturating_add(Duration::from_secs(30)),
             )
             .map_err(|error| Error::Cloud {
                 step: "exec".into(),
@@ -869,13 +1001,14 @@ impl<C: Cloud> Runner<C> {
 
     /// Reads a file from the runner.
     pub fn collect(&mut self, run: &str, path: &str) -> Result<Vec<u8>, Error> {
-        let names = Names::of(run)?;
+        let names = Names::of(&self.netlist.digest(), run)?;
         let placement = self
             .runs
             .get(run)
             .ok_or_else(|| Error::UnknownRun(run.to_string()))?
             .placement
             .clone();
+        self.live()?;
         self.cloud
             .download(&names.instance(), &placement, path)
             .map_err(|error| Error::Cloud {
@@ -890,7 +1023,7 @@ impl<C: Cloud> Runner<C> {
     /// of it is already gone, and for a run this object did not create.
     /// Succeeds only if a search of the cloud afterwards finds nothing.
     pub fn destroy(&mut self, handle: &RunHandle) -> Result<(), Error> {
-        let names = Names::of(&handle.id)?;
+        let names = Names::of(&self.netlist.digest(), &handle.id)?;
         let placement = handle.placement.clone();
         let work = move |cloud: &mut C| -> (Outcome, Result<(), Error>) {
             match teardown(cloud, &names, &placement) {

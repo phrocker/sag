@@ -133,7 +133,9 @@ on a path nobody thought to explore, can be there.
   sets on itself, which are not part of what is claimed here and have not
   been run against a real project. Its README says what they do and do
   not cover; in particular, root on the machine can reach the cloud's
-  metadata address.
+  metadata address, and DNS through the cloud's resolver is a channel
+  no firewall rule closes: it is shut to the account tools run as, and
+  open to the proxy's account and to root.
 - **The Java and Python libraries, the demos and the benchmarks.**
 
 ## Dependencies that matter

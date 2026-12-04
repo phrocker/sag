@@ -37,7 +37,7 @@ fn a_runner_is_made_locked_used_and_removed() {
     assert_eq!(cloud.subnets.len(), 1);
     assert_eq!(
         cloud.identities.iter().collect::<Vec<_>>(),
-        [&format!("sagrun-{id}")]
+        [&prefix_of(&id)]
     );
     let machine = &cloud.instances[&machine_of(&id)];
     assert_eq!(
@@ -45,8 +45,8 @@ fn a_runner_is_made_locked_used_and_removed() {
         Duration::from_secs(3600),
         "the dead-man's switch"
     );
-    assert_eq!(machine.identity, format!("sagrun-{id}@fake.invalid"));
-    assert_eq!(machine.subnet, format!("sagrun-{id}-sub"));
+    assert_eq!(machine.identity, format!("{}@fake.invalid", prefix_of(&id)));
+    assert_eq!(machine.subnet, format!("{}-sub", prefix_of(&id)));
     // Bound to the engagement: the machine carries the system's digest.
     let system = rig.runner.system().to_string();
     assert_eq!(machine.labels["sag-system"], system[..32]);
@@ -219,11 +219,23 @@ fn every_step_was_asked_approved_and_recorded() {
     assert!(asked[0]
         .detail
         .contains("install-hosts github.com,proxy.golang.org,sum.golang.org\n"));
-    assert_eq!(asked[1].detail, policy().canonical());
+    assert_eq!(
+        asked[1].detail,
+        format!(
+            "{}{}",
+            policy().canonical(),
+            sag_isolation::host::proxy_canonical(&proxy())
+        )
+    );
+    assert!(asked[0].detail.starts_with("sag-run-spec v2\ncloud an in-memory cloud\nmanagement 35.235.240.0/20\nregion us-central1\nzone us-central1-a\n"));
     let arg = |i: usize, name: &str| match &asked[i].action.args[name] {
         sag_authority::Value::Str(s) => s.clone(),
         other => panic!("{other:?}"),
     };
+    assert_eq!(
+        arg(1, "proxy"),
+        sag_ir::Digest::of(sag_isolation::host::proxy_canonical(&proxy()).as_bytes()).to_string()
+    );
     assert_eq!(arg(1, "policy"), policy().digest().to_string());
     assert_eq!(
         arg(0, "spec"),
@@ -422,36 +434,29 @@ fn a_failed_provision_leaves_nothing_wherever_it_fails() {
     let operations: Vec<String> = probe.runner.cloud().log.clone();
     assert!(operations.len() > 10);
     let mut failed = 0;
-    for operation in &operations {
+    for (at, operation) in operations.iter().enumerate() {
         let mut rig = rig();
-        rig.runner.cloud_mut().fail_on = Some(operation.clone());
+        rig.runner.cloud_mut().fail_at = Some(at);
         match rig.runner.provision(&spec()) {
             Err(Error::Cloud {
                 step, left_behind, ..
             }) => {
                 assert_eq!(step, "provision");
                 assert_eq!(left_behind, Vec::new(), "failing at {operation}");
+                assert_eq!(
+                    rig.runner.cloud().everything(),
+                    Vec::new(),
+                    "something survived a failure at {operation}"
+                );
+                assert_eq!(rig.runner.records()[0].outcome, "Refused");
                 failed += 1;
             }
             // A readiness check that fails once is simply tried again.
             Ok(_) => assert!(operation.starts_with("run on"), "{operation}"),
             Err(other) => panic!("{operation}: {other}"),
         }
-        if rig.runner.cloud().fail_on.is_none()
-            && rig
-                .runner
-                .records()
-                .last()
-                .is_some_and(|r| r.outcome != "Succeeded")
-        {
-            assert_eq!(
-                rig.runner.cloud().everything(),
-                Vec::new(),
-                "something survived a failure at {operation}"
-            );
-        }
     }
-    assert!(failed >= 8, "only {failed} failures were provoked");
+    assert!(failed >= 10, "only {failed} failures were provoked");
 
     // Failures on the machine itself: the sources do not resolve, resolve
     // to nothing usable, or an install fails.
@@ -763,12 +768,7 @@ fn runs_do_not_share_or_touch_each_other() {
     );
     rig.runner.destroy(&a).unwrap();
     let left = rig.runner.cloud().everything();
-    assert!(
-        !left.is_empty()
-            && left
-                .iter()
-                .all(|f| f.name.starts_with(&format!("sagrun-{}", b.id)))
-    );
+    assert!(!left.is_empty() && left.iter().all(|f| f.name.starts_with(&prefix_of(&b.id))));
     assert!(rig
         .runner
         .exec(&b.id, "true", &[], Duration::from_secs(1))
@@ -922,4 +922,339 @@ fn unknown_tools_and_unusable_setups_are_refused_up_front() {
         .values()
         .all(|(_, r)| r.direction == Direction::Ingress || r.verdict == Verdict::Deny));
     rig.runner.destroy(&handle).unwrap();
+}
+
+#[test]
+fn a_name_that_is_taken_is_left_alone() {
+    // If the run's network cannot be made, nothing of this run exists.
+    // Whatever does exist under that name is not this run's to remove.
+    let mut rig = rig();
+    rig.runner.cloud_mut().fail_at = Some(0);
+    match rig.runner.provision(&spec()) {
+        Err(Error::Cloud { left_behind, .. }) => assert_eq!(left_behind, Vec::new()),
+        other => panic!("{other:?}"),
+    }
+    let log = rig.runner.cloud().log.clone();
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert!(log[0].starts_with("create network "));
+    // And two runs never get the same name, even asked for at the same
+    // moment by controllers that have done exactly the same things.
+    let (mut a, mut b) = (support::rig(), support::rig());
+    let (x, y) = (
+        a.runner.provision(&spec()).unwrap(),
+        b.runner.provision(&spec()).unwrap(),
+    );
+    assert_ne!(x.id, y.id);
+}
+
+#[test]
+fn one_engagement_cannot_name_what_belongs_to_another() {
+    let mut ours = rig();
+    let handle = ours.runner.provision(&spec()).unwrap();
+    let mut theirs = rig_with("engagement-two", "Controller", "Approver");
+    assert_ne!(theirs.runner.system(), ours.runner.system());
+    assert_ne!(
+        theirs.runner.prefix(&handle.id).unwrap(),
+        ours.runner.prefix(&handle.id).unwrap()
+    );
+    assert_eq!(
+        ours.runner.prefix(&handle.id).unwrap(),
+        prefix_of(&handle.id)
+    );
+    std::mem::swap(theirs.runner.cloud_mut(), ours.runner.cloud_mut());
+    let before = theirs.runner.cloud().everything();
+    assert!(!before.is_empty());
+    // With the run's id and an approval of its own, the other engagement's
+    // controller still deletes nothing: the names it can form are not these.
+    let logged = theirs.runner.cloud().log.len();
+    theirs.runner.destroy(&handle).unwrap();
+    assert_eq!(theirs.runner.cloud().everything(), before);
+    let ours_prefix = prefix_of(&handle.id);
+    assert!(theirs.runner.cloud().log.len() > logged);
+    assert!(!theirs.runner.cloud().log[logged..]
+        .iter()
+        .any(|l| l.contains(&ours_prefix)));
+}
+
+#[test]
+fn nothing_is_run_or_read_once_the_request_has_ended() {
+    let mut rig = rig();
+    let handle = rig.runner.provision(&spec()).unwrap();
+    rig.runner
+        .lock_egress(&handle.id, &policy(), &proxy())
+        .unwrap();
+    assert!(rig
+        .runner
+        .exec(&handle.id, "true", &[], Duration::from_secs(1))
+        .is_ok());
+    rig.runner
+        .cloud_mut()
+        .files
+        .insert((machine_of(&handle.id), "/tmp/f".into()), b"x".to_vec());
+    assert!(rig.runner.collect(&handle.id, "/tmp/f").is_ok());
+    // The engagement's request expires at 100000.
+    rig.clock.store(100_001, Ordering::SeqCst);
+    let before = rig.runner.cloud().log.len();
+    assert_eq!(
+        rig.runner
+            .exec(&handle.id, "true", &[], Duration::from_secs(1)),
+        Err(Error::RequestEnded)
+    );
+    assert_eq!(
+        rig.runner.collect(&handle.id, "/tmp/f"),
+        Err(Error::RequestEnded)
+    );
+    assert_eq!(
+        rig.runner.cloud().log.len(),
+        before,
+        "the machine was not asked"
+    );
+    // A timeout too long to add to does not break anything.
+    rig.clock.store(2_000, Ordering::SeqCst);
+    let mut fresh = support::rig();
+    let h = fresh.runner.provision(&spec()).unwrap();
+    fresh
+        .runner
+        .lock_egress(&h.id, &policy(), &proxy())
+        .unwrap();
+    assert!(fresh.runner.exec(&h.id, "true", &[], Duration::MAX).is_ok());
+}
+
+#[test]
+fn a_spec_that_could_mislead_or_run_away_is_refused() {
+    let mut rig = rig();
+    let place = |region: &str, zone: &str| sag_isolation::Placement {
+        region: region.into(),
+        zone: zone.into(),
+    };
+    for placement in [
+        place("us-central1\ntools everything", "us-central1-a"),
+        place("us-central1", "us-central1-a\n"),
+        place("", "us-central1-a"),
+        place("US-CENTRAL1", "us-central1-a"),
+        place("us-central1", "us-central1-a --metadata=x"),
+        place("us-central1", &"a".repeat(41)),
+    ] {
+        let odd = sag_isolation::RunSpec {
+            placement,
+            ..spec()
+        };
+        assert!(matches!(rig.runner.provision(&odd), Err(Error::BadSpec(_))));
+    }
+    for lifetime in [
+        Duration::ZERO,
+        Duration::from_secs(59),
+        Duration::from_secs(7 * 86_400 + 1),
+        Duration::MAX,
+    ] {
+        let odd = sag_isolation::RunSpec {
+            max_lifetime: lifetime,
+            ..spec()
+        };
+        assert!(
+            matches!(rig.runner.provision(&odd), Err(Error::BadSpec(_))),
+            "{lifetime:?}"
+        );
+    }
+    assert!(rig.runner.cloud().log.is_empty() && rig.asked.lock().unwrap().is_empty());
+    for lifetime in [Duration::from_secs(60), Duration::from_secs(7 * 86_400)] {
+        let fine = sag_isolation::RunSpec {
+            max_lifetime: lifetime,
+            ..spec()
+        };
+        assert!(rig.runner.provision(&fine).is_ok());
+    }
+}
+
+#[test]
+fn the_lock_is_tested_from_the_machine_against_what_must_now_be_closed() {
+    let verify = |rig: &support::Rig| {
+        rig.runner
+            .cloud()
+            .scripts
+            .iter()
+            .rev()
+            .find(|(_, s)| s.contains(LOCK_VERIFIED))
+            .unwrap()
+            .1
+            .clone()
+    };
+    // Every install source that was opened, and addresses that always
+    // answer, must fail from the machine as root.
+    let mut rig = rig();
+    let handle = rig.runner.provision(&spec()).unwrap();
+    rig.runner
+        .lock_egress(&handle.id, &policy(), &proxy())
+        .unwrap();
+    assert!(
+        verify(&rig).contains(
+            "for ip in 1.1.1.1 8.8.8.8 34.1.2.3 140.82.112.3 142.250.1.1 142.250.1.2; do"
+        ),
+        "{}",
+        verify(&rig)
+    );
+    // What the policy allows is not expected to fail.
+    let wider = EgressPolicy::new(
+        [cidr("8.8.8.8"), cidr("142.250.0.0/16")],
+        policy().deny().to_vec(),
+    );
+    rig.runner
+        .lock_egress(&handle.id, &wider, &proxy())
+        .unwrap();
+    assert!(
+        verify(&rig).contains("for ip in 1.1.1.1 34.1.2.3 140.82.112.3; do"),
+        "{}",
+        verify(&rig)
+    );
+}
+
+#[test]
+fn the_approval_of_a_lock_covers_the_proxy() {
+    let mut rig = rig();
+    let handle = rig.runner.provision(&spec()).unwrap();
+    rig.runner
+        .lock_egress(&handle.id, &policy(), &proxy())
+        .unwrap();
+    let mut swapped = proxy();
+    swapped.binary = b"another program".to_vec();
+    rig.runner
+        .lock_egress(&handle.id, &policy(), &swapped)
+        .unwrap();
+    let asked = rig.asked.lock().unwrap().clone();
+    let named = |i: usize| asked[i].action.args["proxy"].clone();
+    assert_ne!(
+        named(1),
+        named(2),
+        "a different program is a different action to approve"
+    );
+    assert_ne!(asked[1].detail, asked[2].detail);
+    assert_eq!(
+        asked[1].action.args["policy"],
+        asked[2].action.args["policy"]
+    );
+    // An argument the service manager would rewrite is refused before
+    // anyone is asked.
+    let mut odd = proxy();
+    odd.args.push("--upstream=$EVIL".into());
+    let before = rig.asked.lock().unwrap().len();
+    assert!(matches!(
+        rig.runner.lock_egress(&handle.id, &policy(), &odd),
+        Err(Error::System(_))
+    ));
+    assert_eq!(rig.asked.lock().unwrap().len(), before);
+    // The metadata address written as an IPv6 address is the metadata address.
+    let mapped = EgressPolicy::new(
+        [cidr("::ffff:169.254.169.254/128")],
+        policy().deny().to_vec(),
+    );
+    assert!(matches!(
+        rig.runner.lock_egress(&handle.id, &mapped, &proxy()),
+        Err(Error::UnsafePolicy(_))
+    ));
+}
+
+#[test]
+fn a_runner_starts_only_under_a_request_it_can_show() {
+    let netlist = system("engagement-one");
+    let (evidence, request) = request(&netlist, 1, 100_000);
+    let start = |evidence: &sag_model::artifact::Evidence,
+                 request: sag_ir::Digest,
+                 now: u64,
+                 operator_checks: sag_model::Verify| {
+        sag_isolation::Runner::new(
+            cloud(),
+            netlist.clone(),
+            operator_checks,
+            evidence,
+            request,
+            Box::new(Signer(key("Controller"))),
+            Box::new(Approver {
+                key: key("Approver"),
+                asked: Default::default(),
+                refuse: Default::default(),
+            }),
+            Box::new(move || now),
+            config(),
+        )
+        .map(|_| ())
+    };
+    assert!(start(&evidence, request, 1_000, sag_evidence::hybrid::verify).is_ok());
+    // A request that is not in the evidence, evidence nobody signed, and a
+    // request that has already expired.
+    assert!(matches!(
+        start(
+            &evidence,
+            sag_ir::Digest([9; 32]),
+            1_000,
+            sag_evidence::hybrid::verify
+        ),
+        Err(Error::System(_))
+    ));
+    assert!(matches!(
+        start(
+            &Default::default(),
+            request,
+            1_000,
+            sag_evidence::hybrid::verify
+        ),
+        Err(Error::System(_))
+    ));
+    let mut forged = evidence.clone();
+    forged.get_mut(&request).unwrap().signature = key("Mallory").sign(b"anything");
+    assert!(matches!(
+        start(&forged, request, 1_000, sag_evidence::hybrid::verify),
+        Err(Error::System(_))
+    ));
+    assert!(matches!(
+        start(&evidence, request, 100_001, sag_evidence::hybrid::verify),
+        Err(Error::System(_))
+    ));
+}
+
+#[test]
+fn a_request_that_entered_somewhere_else_is_not_the_engagements() {
+    let mut two = runner_system(
+        "engagement-one",
+        1,
+        &Roles::default(),
+        Keys {
+            operator: key("Operator").public(),
+            controller: key("Controller").public(),
+            approver: key("Approver").public(),
+        },
+        900,
+        false,
+    );
+    let side = two.origins[&"engagement".into()].clone();
+    two.origins.insert("side-door".into(), side);
+    let two = two.validate().expect("a second origin is a valid system");
+    let operator = key("Operator");
+    let elsewhere = Roles {
+        origin: "side-door".into(),
+        ..Roles::default()
+    };
+    let (evidence, request) =
+        sag_isolation::system::originate(&two, &elsewhere, 1, 100_000, &|m| operator.sign(m))
+            .unwrap();
+    let started = sag_isolation::Runner::new(
+        cloud(),
+        two,
+        sag_evidence::hybrid::verify,
+        &evidence,
+        request,
+        Box::new(Signer(key("Controller"))),
+        Box::new(Approver {
+            key: key("Approver"),
+            asked: Default::default(),
+            refuse: Default::default(),
+        }),
+        Box::new(|| 1_000),
+        config(),
+    );
+    match started.map(|_| ()) {
+        Err(Error::System(why)) => {
+            assert!(why.contains("entered at the origin engagement"), "{why}")
+        }
+        other => panic!("{other:?}"),
+    }
 }

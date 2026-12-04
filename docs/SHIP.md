@@ -68,7 +68,7 @@ the work above; all block publishing.
   the system's `VERSION` when a monitor is replaced.
 - **Budgets other than release counts**: spend, rate, tokens.
 - **`sag-isolation`.** Cloud runners gated by the monitor. In the
-  repository and in CI (tests against an in-memory cloud, 74 injected
+  repository and in CI (tests against an in-memory cloud, 124 injected
   faults caught), not in the preview: its Google Cloud backend is tested
   only as the commands it would run and has not been run against a real
   project. `crates/sag-isolation/README.md` lists what a live run must

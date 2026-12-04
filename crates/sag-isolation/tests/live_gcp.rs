@@ -75,7 +75,7 @@ fn steps(
 
     // As root, which the machine's own rules do not confine: the cloud's
     // firewall alone must let the target through and nothing else.
-    let machine = machine_of(id);
+    let machine = format!("{}-vm", runner.prefix(id).map_err(say)?);
     let mut root = |to: &str| {
         runner
             .cloud_mut()
@@ -97,6 +97,39 @@ fn steps(
         if root(to)? {
             return Err(format!("the firewall let {to} through"));
         }
+    }
+    // The tools' account cannot resolve a name: DNS is not a way out for it.
+    let lookup = runner
+        .exec(
+            id,
+            "getent",
+            &["hosts".into(), "example.com".into()],
+            Duration::from_secs(10),
+        )
+        .map_err(say)?;
+    if lookup.succeeded() {
+        return Err("the tools' account resolved a name".into());
+    }
+    // Locking again, with the proxy running, works and stays locked.
+    runner
+        .lock_egress(id, &policy, &stand_in_proxy())
+        .map_err(say)?;
+    println!("locked a second time");
+    // A link to a file the tools' account may not read is not followed.
+    runner
+        .exec(
+            id,
+            "ln",
+            &[
+                "-sf".into(),
+                "/etc/shadow".into(),
+                "/tmp/sagrun-link".into(),
+            ],
+            secs,
+        )
+        .map_err(say)?;
+    if runner.collect(id, "/tmp/sagrun-link").is_ok() {
+        return Err("a link was collected".into());
     }
     // A file made on the machine comes back byte for byte.
     runner
@@ -165,20 +198,17 @@ fn a_real_runner_is_made_locked_checked_and_removed() {
     let handle = runner
         .provision(&spec)
         .unwrap_or_else(|e| panic!("provision: {e}"));
-    println!(
-        "provisioned sagrun-{} in {}",
-        handle.id, handle.placement.zone
-    );
+    let name = runner
+        .prefix(&handle.id)
+        .expect("a run id this runner made");
+    println!("provisioned {name} in {}", handle.placement.zone);
 
     // Whatever happens next, the runner is destroyed before the verdict.
     let outcome = steps(&mut runner, &handle, &target);
     let destroyed = runner.destroy(&handle);
-    let left = runner.cloud_mut().list(&format!("sagrun-{}", handle.id));
+    let left = runner.cloud_mut().list(&name);
     if let Err(e) = &destroyed {
-        println!(
-            "DESTROY FAILED: {e}\nremove by hand whatever is named sagrun-{}",
-            handle.id
-        );
+        println!("DESTROY FAILED: {e}\nremove by hand whatever is named {name}");
     }
     outcome.unwrap_or_else(|e| panic!("{e}"));
     destroyed.unwrap_or_else(|e| panic!("destroy: {e}"));
@@ -189,5 +219,5 @@ fn a_real_runner_is_made_locked_checked_and_removed() {
     );
     runner.destroy(&handle).expect("destroying again is fine");
     assert!(runner.records().iter().all(|r| r.outcome == "Succeeded"));
-    println!("destroyed; nothing named sagrun-{} is left", handle.id);
+    println!("destroyed; nothing named {name} is left");
 }

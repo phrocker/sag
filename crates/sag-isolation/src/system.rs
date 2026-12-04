@@ -30,7 +30,7 @@ pub const DESTROY: &str = "destroy";
 pub fn operations() -> [(&'static str, &'static [&'static str]); 3] {
     [
         (PROVISION, &["run", "spec"]),
-        (LOCK_EGRESS, &["policy", "run"]),
+        (LOCK_EGRESS, &["policy", "proxy", "run"]),
         (DESTROY, &["run"]),
     ]
 }
@@ -192,6 +192,12 @@ pub fn check(netlist: &ValidNetlist, roles: &Roles) -> Result<(), String> {
         .ok_or_else(|| format!("the system declares no gate called {}", roles.gate.0))?;
     if !gate.uses_approval() {
         return Err(format!("the gate {} takes no approval", roles.gate.0));
+    }
+    if !gate.consumes_approval {
+        return Err(format!(
+            "the gate {} lets one approval be used more than once",
+            roles.gate.0
+        ));
     }
     if !gate
         .requires

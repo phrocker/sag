@@ -25,12 +25,12 @@
 //!   With `block-project-ssh-keys`, the key `gcloud` makes for this goes
 //!   in the machine's own metadata and is gone when the machine is.
 
-use std::io::Write as _;
+use std::io::{Read, Write as _};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use crate::cloud::{Cloud, CloudError, Found, InstanceSpec, Kind, Output, Placement};
-use crate::host::quote;
+use crate::host::{collect_command, quote};
 use crate::policy::{Cidr, Direction, FirewallRule, Ports, Verdict};
 
 /// Runs a program and waits for it.
@@ -44,8 +44,25 @@ pub trait Exec {
     ) -> Result<Output, CloudError>;
 }
 
+/// The most of a command's output, or of its error output, that is kept.
+/// What a machine prints is not trusted to be small. Large enough for a
+/// collected file of [`COLLECT_LIMIT`](crate::host::COLLECT_LIMIT) bytes
+/// in base64.
+pub const OUTPUT_LIMIT: u64 = 128 * 1024 * 1024;
+
 /// Runs programs on this machine.
 pub struct SystemExec;
+
+/// Reads at most [`OUTPUT_LIMIT`] bytes and throws the rest away, so that
+/// the program is never blocked and memory is never exhausted.
+fn capped(mut from: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        let _ = from.by_ref().take(OUTPUT_LIMIT).read_to_end(&mut kept);
+        let _ = std::io::copy(&mut from, &mut std::io::sink());
+        kept
+    })
+}
 
 impl Exec for SystemExec {
     fn exec(
@@ -65,20 +82,48 @@ impl Exec for SystemExec {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| fail("could not start", e))?;
+        // Output is read while input is written, so that neither side can
+        // fill a pipe and stop the other.
+        let stdout = child.stdout.take().map(capped);
+        let stderr = child.stderr.take().map(capped);
         if let Some(mut input) = child.stdin.take() {
             // A command that does not read its input closes the pipe; that
             // is not a failure of the command.
             let _ = input.write_all(stdin);
         }
-        let out = child
-            .wait_with_output()
-            .map_err(|e| fail("could not wait for", e))?;
+        let status = child.wait().map_err(|e| fail("could not wait for", e))?;
+        let text = |reader: Option<std::thread::JoinHandle<Vec<u8>>>| {
+            let bytes = reader.and_then(|r| r.join().ok()).unwrap_or_default();
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
         Ok(Output {
-            exit_code: out.status.code(),
-            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            exit_code: status.code(),
+            stdout: text(stdout),
+            stderr: text(stderr),
         })
     }
+}
+
+/// Writes `contents` to a new file only this user can read, in a new
+/// directory only this user can enter, and returns both paths. The names
+/// are not guessable and nothing that already exists is written to.
+fn private_file(contents: &[u8]) -> std::io::Result<(std::path::PathBuf, std::path::PathBuf)> {
+    use std::hash::{BuildHasher, Hasher};
+    // The standard library seeds this from the operating system.
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u32(std::process::id());
+    let dir = std::env::temp_dir().join(format!("sagrun-{:016x}", hasher.finish()));
+    let mut make = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+    make.create(&dir)?;
+    let file = dir.join("startup.sh");
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    open.open(&file)?.write_all(contents)?;
+    Ok((dir, file))
 }
 
 /// How machines are made.
@@ -90,14 +135,18 @@ pub struct Machine {
     pub image_family: String,
     /// The project the image family is in.
     pub image_project: String,
+    /// The size of the boot disk, in gigabytes.
+    pub disk_gb: u32,
 }
 
 impl Default for Machine {
     fn default() -> Self {
         Machine {
-            machine_type: "e2-small".into(),
+            // Building a scanner from source needs the memory and the disk.
+            machine_type: "e2-standard-2".into(),
             image_family: "ubuntu-2404-lts-amd64".into(),
             image_project: "ubuntu-os-cloud".into(),
+            disk_gb: 30,
         }
     }
 }
@@ -382,8 +431,7 @@ impl<E: Exec> Cloud for Gcloud<E> {
     }
 
     fn create_instance(&mut self, spec: &InstanceSpec) -> Result<(), CloudError> {
-        let script = std::env::temp_dir().join(format!("{}-startup.sh", spec.name));
-        std::fs::write(&script, &spec.startup_script)
+        let (dir, script) = private_file(spec.startup_script.as_bytes())
             .map_err(|e| CloudError(format!("could not write the startup script: {e}")))?;
         let labels: Vec<String> = spec
             .labels
@@ -399,6 +447,7 @@ impl<E: Exec> Cloud for Gcloud<E> {
             format!("--machine-type={}", self.machine.machine_type),
             format!("--image-family={}", self.machine.image_family),
             format!("--image-project={}", self.machine.image_project),
+            format!("--boot-disk-size={}GB", self.machine.disk_gb),
             format!("--subnet={}", spec.subnet),
             format!("--service-account={}", spec.identity),
             "--no-scopes".into(),
@@ -412,7 +461,7 @@ impl<E: Exec> Cloud for Gcloud<E> {
         ];
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let made = self.must("creating the machine", &args).map(|_| ());
-        let _ = std::fs::remove_file(&script);
+        let _ = std::fs::remove_dir_all(&dir);
         made
     }
 
@@ -466,15 +515,9 @@ impl<E: Exec> Cloud for Gcloud<E> {
         placement: &Placement,
         path: &str,
     ) -> Result<Vec<u8>, CloudError> {
-        let quoted = quote(path)
+        let command = collect_command(path)
             .ok_or_else(|| CloudError("the path cannot be written in a command".into()))?;
-        let out = self.ssh(
-            instance,
-            placement,
-            &format!("sudo base64 -w0 {quoted}"),
-            b"",
-            Duration::from_secs(600),
-        )?;
+        let out = self.ssh(instance, placement, &command, b"", Duration::from_secs(600))?;
         if !out.succeeded() {
             return Err(CloudError(format!(
                 "could not read {path}: {}",
@@ -530,6 +573,17 @@ impl<E: Exec> Cloud for Gcloud<E> {
         )
     }
 
+    fn describe(&self) -> String {
+        format!(
+            "Google Cloud project {}, machine {} with {} GB, image {}/{}",
+            self.project,
+            self.machine.machine_type,
+            self.machine.disk_gb,
+            self.machine.image_project,
+            self.machine.image_family
+        )
+    }
+
     fn list(&mut self, prefix: &str) -> Result<Vec<Found>, CloudError> {
         // The prefix goes into a filter. Only names this crate makes do.
         if prefix.is_empty()
@@ -573,6 +627,11 @@ impl<E: Exec> Cloud for Gcloud<E> {
                     name: email.split('@').next().unwrap_or(email).to_string(),
                 }),
         );
+        // The filters match by beginning. Keep exactly the prefix and what
+        // continues it after a hyphen, so that a longer name that merely
+        // starts the same way is never taken for one of ours.
+        let continued = format!("{prefix}-");
+        found.retain(|f| f.name == prefix || f.name.starts_with(&continued));
         Ok(found)
     }
 }

@@ -35,6 +35,11 @@ pub struct FakeCloud {
     pub fail_on: Option<String>,
     /// Fail every operation whose log line starts with this.
     pub fail_always: Option<String>,
+    /// Fail the operation that would be this one in the log (counting
+    /// from nothing), once.
+    pub fail_at: Option<usize>,
+    /// Programs started on a machine and still running: (machine, path).
+    pub running: BTreeSet<(String, String)>,
     /// What the next scripts print: a script containing the key gets the
     /// output.
     pub replies: Vec<(String, Output)>,
@@ -80,6 +85,10 @@ impl FakeCloud {
 
     fn step(&mut self, line: String) -> Result<(), CloudError> {
         self.log.push(line.clone());
+        if self.fail_at == Some(self.log.len() - 1) {
+            self.fail_at = None;
+            return Err(CloudError(format!("injected failure at: {line}")));
+        }
         if self
             .fail_on
             .as_ref()
@@ -199,6 +208,28 @@ impl Cloud for FakeCloud {
         self.machine(instance)?;
         self.scripts
             .push((instance.to_string(), script.to_string()));
+        // Enough of a shell to follow a file that is uploaded under one
+        // name and moved to another, and to know which program is running.
+        for line in script.lines() {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            if let ["mv", "-f", from, to] = words[..] {
+                if let Some(bytes) = self.files.remove(&(instance.to_string(), from.to_string())) {
+                    self.files
+                        .insert((instance.to_string(), to.to_string()), bytes);
+                }
+            }
+            if line.starts_with("systemctl stop ") {
+                self.running.retain(|(machine, _)| machine != instance);
+            }
+            if let Some(program) = words
+                .iter()
+                .position(|w| *w == "systemd-run")
+                .and_then(|_| words.iter().find(|w| w.starts_with('/')))
+            {
+                self.running
+                    .insert((instance.to_string(), program.to_string()));
+            }
+        }
         let reply = self
             .replies
             .iter()
@@ -219,6 +250,13 @@ impl Cloud for FakeCloud {
     ) -> Result<(), CloudError> {
         self.step(format!("upload {path} to {instance}"))?;
         self.machine(instance)?;
+        if self
+            .running
+            .contains(&(instance.to_string(), path.to_string()))
+        {
+            // As on a real machine: a running program's file is busy.
+            return Err(CloudError(format!("{path}: Text file busy")));
+        }
         self.files
             .insert((instance.to_string(), path.to_string()), contents.to_vec());
         Ok(())
@@ -277,12 +315,21 @@ impl Cloud for FakeCloud {
         Ok(())
     }
 
+    fn describe(&self) -> String {
+        "an in-memory cloud".into()
+    }
+
     fn list(&mut self, prefix: &str) -> Result<Vec<Found>, CloudError> {
         self.step(format!("list {prefix}"))?;
         Ok(self
             .everything()
             .into_iter()
-            .filter(|f| f.name.starts_with(prefix))
+            .filter(|f| {
+                f.name == prefix
+                    || f.name
+                        .strip_prefix(prefix)
+                        .is_some_and(|rest| rest.starts_with('-'))
+            })
             .collect())
     }
 }

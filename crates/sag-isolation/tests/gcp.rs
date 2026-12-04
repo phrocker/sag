@@ -161,7 +161,7 @@ fn the_machine_deletes_itself_has_no_token_and_keeps_its_keys_to_itself() {
     let line = last(&g);
     for part in [
         "gcloud compute instances create sagrun-0123456789ab-vm --zone=us-central1-b ",
-        "--machine-type=e2-small --image-family=ubuntu-2404-lts-amd64 --image-project=ubuntu-os-cloud ",
+        "--machine-type=e2-standard-2 --image-family=ubuntu-2404-lts-amd64 --image-project=ubuntu-os-cloud --boot-disk-size=30GB ",
         "--subnet=sagrun-0123456789ab-sub ",
         "--service-account=sagrun-0123456789ab@my-project.iam.gserviceaccount.com --no-scopes ",
         "--max-run-duration=5400s --instance-termination-action=DELETE ",
@@ -218,7 +218,10 @@ fn commands_reach_the_machine_through_the_tunnel_with_the_script_on_standard_inp
         g.download("vm", &place(), "/tmp/f").unwrap(),
         [0, 1, 2, 254, 255]
     );
-    assert!(last(&g).contains("--command=sudo base64 -w0 '/tmp/f'"));
+    assert!(last(&g).contains(&format!(
+        "--command={}",
+        host::collect_command("/tmp/f").unwrap()
+    )));
 
     // A connection that fails is an error, not a command that failed.
     let mut g = Gcloud::new(
@@ -449,39 +452,175 @@ fn words_are_quoted_for_a_shell() {
         Duration::from_secs(0),
     )
     .unwrap();
-    assert!(script.ends_with("timeout --signal=KILL 1 'nuclei' '-t' 'a b' '; reboot'"));
+    assert!(script.contains("timeout --signal=KILL 1 'nuclei' '-t' 'a b' '; reboot' || rc=$?\n"));
+    // Whatever the tool left running is stopped, and the tool's own exit
+    // status is what comes back.
+    assert!(
+        script.ends_with("|| rc=$?\npkill -KILL -u sag-tools 2>/dev/null || true\nexit \"$rc\"\n")
+    );
+    assert!(script.starts_with("cd /tmp\nrc=0\nsudo -u sag-tools -H env PATH="));
+    assert!(script.contains(&format!("HTTPS_PROXY={} ", host::proxy_url())));
     assert!(host::command_script("a\0", &[], Duration::from_secs(1)).is_none());
     assert!(host::command_script("a", &["b\0".into()], Duration::from_secs(1)).is_none());
 }
 
 #[test]
-fn the_machine_closes_itself_and_the_lock_check_looks_at_what_matters() {
+fn the_machine_closes_itself_at_every_boot() {
     let boot = host::startup_script();
-    for rule in [
-        "iptables -I OUTPUT 1 -j SAGRUN",
+    let rules = [
+        "iptables -C OUTPUT -j SAGRUN 2>/dev/null || iptables -I OUTPUT 1 -j SAGRUN",
+        "iptables -A SAGRUN -d 169.254.169.254/32 -p udp --dport 53 -m owner --uid-owner sag-proxy -j ACCEPT",
+        "iptables -A SAGRUN -d 169.254.169.254/32 -p tcp --dport 53 -m owner --uid-owner sag-proxy -j ACCEPT",
         "iptables -A SAGRUN -d 169.254.0.0/16 -m owner ! --uid-owner 0 -j REJECT",
         "iptables -A SAGRUN -o lo -p tcp --dport 3128 -m owner --uid-owner sag-tools -j ACCEPT",
         "iptables -A SAGRUN -m owner --uid-owner sag-tools -j REJECT",
-        "ip6tables -A SAGRUN -m owner --uid-owner sag-tools -j REJECT",
+        "ip6tables -C OUTPUT -j SAGRUN 2>/dev/null || ip6tables -I OUTPUT 1 -j SAGRUN",
         "ip6tables -A SAGRUN -d fe80::/10 -m owner ! --uid-owner 0 -j REJECT",
-    ] {
-        assert!(boot.contains(rule), "{rule}");
+        "ip6tables -A SAGRUN -d fd20:ce::254/128 -m owner ! --uid-owner 0 -j REJECT",
+        "ip6tables -A SAGRUN -m owner --uid-owner sag-tools -j REJECT",
+    ];
+    // Every rule is there, and in this order: what is accepted for the
+    // proxy's DNS comes before the metadata range is closed, and that
+    // before anything is accepted for the tools.
+    let mut at = 0;
+    for rule in rules {
+        let found = boot[at..]
+            .find(rule)
+            .unwrap_or_else(|| panic!("missing or out of order: {rule}"));
+        at += found + rule.len();
     }
-    // The metadata rule comes before anything that accepts for the tools.
-    assert!(boot.find("169.254.0.0/16 -m owner").unwrap() < boot.find("--dport 3128").unwrap());
-    assert!(boot.starts_with("#!/bin/bash\nset -euo pipefail\n"));
-    let check = host::verify_script();
+    // The only things accepted are the proxy's DNS and the tools' way to
+    // the proxy. Nothing is accepted for the resolver service or anyone else.
+    let accepts: Vec<&str> = boot.lines().filter(|l| l.contains("-j ACCEPT")).collect();
+    assert_eq!(accepts.len(), 3, "{accepts:?}");
+    assert!(accepts.iter().all(|l| l.contains("--uid-owner sag-proxy")
+        && l.contains("--dport 53")
+        && l.contains("-d 169.254.169.254/32")
+        || l.contains("--uid-owner sag-tools")
+            && l.contains("-o lo")
+            && l.contains("--dport 3128")));
+    // No local resolver service to ask on the tools' behalf.
     for part in [
-        "iptables -C SAGRUN -d 169.254.0.0/16 -m owner ! --uid-owner 0 -j REJECT",
-        "iptables -C SAGRUN -m owner --uid-owner sag-tools -j REJECT",
-        "iptables -C OUTPUT -j SAGRUN",
-        "sudo -u sag-tools timeout 3 bash -c 'exec 3<>/dev/tcp/169.254.169.254/80'",
-        "sudo -u sag-proxy timeout 3 bash -c 'exec 3<>/dev/tcp/169.254.169.254/80'",
-        "sudo -u sag-tools timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/3128'",
+        "systemctl disable --now systemd-resolved",
+        "systemctl mask systemd-resolved",
+        "printf 'nameserver 169.254.169.254\\n' > /etc/resolv.conf",
+        "for deny in /etc/cron.deny /etc/at.deny; do",
+    ] {
+        assert!(boot.contains(part), "{part}");
+    }
+    assert!(
+        boot.find("systemctl mask systemd-resolved").unwrap()
+            < boot.find("touch /opt/sagrun/boot-done").unwrap()
+    );
+    assert!(boot.starts_with("#!/bin/bash\nset -euo pipefail\n"));
+}
+
+#[test]
+fn the_lock_check_looks_at_what_matters() {
+    let canaries: Vec<std::net::IpAddr> = ["142.250.1.1", "8.8.8.8", "2001:db8::1"]
+        .iter()
+        .map(|s| s.parse().unwrap())
+        .collect();
+    let check = host::verify_script(&canaries);
+    for part in [
+        "iptables -C OUTPUT -j SAGRUN 2>/dev/null || no",
+        "ip6tables -C OUTPUT -j SAGRUN 2>/dev/null || no",
+        "iptables -C SAGRUN -d 169.254.0.0/16 -m owner ! --uid-owner 0 -j REJECT 2>/dev/null || no",
+        "iptables -C SAGRUN -m owner --uid-owner sag-tools -j REJECT 2>/dev/null || no",
+        "ip6tables -C SAGRUN -m owner --uid-owner sag-tools -j REJECT 2>/dev/null || no",
+        // The accounts exist, so that "cannot connect" is not "cannot run".
+        "sudo -u sag-tools true 2>/dev/null || no",
+        "sudo -u sag-proxy true 2>/dev/null || no",
+        "if sudo -u sag-tools timeout 3 bash -c 'exec 3<>/dev/tcp/169.254.169.254/80' 2>/dev/null; then no",
+        "if sudo -u sag-proxy timeout 3 bash -c 'exec 3<>/dev/tcp/169.254.169.254/80' 2>/dev/null; then no",
+        "if sudo -u sag-tools timeout 3 bash -c 'exec 3<>/dev/tcp/169.254.169.254/53' 2>/dev/null; then no",
+        "if systemctl is-active --quiet systemd-resolved; then no",
+        "if sudo -u sag-tools timeout 5 getent hosts example.com >/dev/null 2>&1; then no",
+        "if ! sudo -u sag-tools timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/3128' 2>/dev/null; then no",
+        "grep -q \"uid:$(id -u sag-proxy)\" || no",
+        // The cloud's own firewall, tried as root at addresses that answer.
+        "for ip in 142.250.1.1 8.8.8.8; do\n  if timeout 5 bash -c \"exec 3<>/dev/tcp/$ip/443\" 2>/dev/null; then no",
+        "no() { echo \"$1\" >&2; fail=1; }",
         "if [ \"$fail\" -eq 0 ]; then echo SAGRUN-LOCK-VERIFIED; fi\nexit \"$fail\"",
     ] {
-        assert!(check.contains(part), "{part}");
+        assert!(check.contains(part), "{part}\n{check}");
     }
+    // It goes on past a failed check, to report them all, and so does not
+    // stop at the first error.
+    assert!(check.starts_with("set -uo pipefail\nfail=0\n"));
+    assert!(host::verify_script(&[]).contains("for ip in ; do"));
+}
+
+#[test]
+fn a_new_proxy_replaces_the_old_one_without_writing_over_a_running_program() {
+    let script = host::proxy_script(&proxy()).unwrap();
+    let order = [
+        "pkill -KILL -u sag-tools",
+        "systemctl stop sagrun-proxy",
+        "systemctl reset-failed sagrun-proxy",
+        "mv -f /opt/sagrun/proxy.new /opt/sagrun/proxy",
+        "mv -f /opt/sagrun/scope.new /opt/sagrun/scope",
+        "chown root:root /opt/sagrun/proxy /opt/sagrun/scope",
+        "chmod 0755 /opt/sagrun/proxy",
+        "systemd-run --collect --unit=sagrun-proxy --uid=sag-proxy --property=Restart=always /opt/sagrun/proxy 'proxy' '--scope' '/opt/sagrun/scope' '--port' '3128'",
+    ];
+    let mut at = 0;
+    for step in order {
+        at += script[at..]
+            .find(step)
+            .unwrap_or_else(|| panic!("missing or out of order: {step}"))
+            + step.len();
+    }
+    assert_ne!(host::proxy_binary_upload_path(), host::proxy_binary_path());
+    // The service manager would rewrite these, so they are refused.
+    for bad in ["$HOME", "100%", "a\0b"] {
+        let mut odd = proxy();
+        odd.args.push(bad.into());
+        assert!(host::proxy_script(&odd).is_none(), "{bad:?}");
+    }
+    // The approver's text names the program, the rules and each argument.
+    let text = host::proxy_canonical(&proxy());
+    assert_eq!(text.lines().count(), 2 + proxy().args.len());
+    assert!(text.starts_with(&format!(
+        "proxy-program sha256 {}\nproxy-rules sha256 {}\n",
+        sag_ir::Digest::of(&proxy().binary),
+        sag_ir::Digest::of(&proxy().scope)
+    )));
+    assert!(text.ends_with("proxy-argument \"{port}\"\n"));
+    let mut other = proxy();
+    other.binary.push(0);
+    assert_ne!(host::proxy_canonical(&other), text);
+    let mut other = proxy();
+    other.scope.push(b'\n');
+    assert_ne!(host::proxy_canonical(&other), text);
+    let mut other = proxy();
+    other.args.push("--allow-all\nproxy-argument \"x\"".into());
+    assert_eq!(
+        host::proxy_canonical(&other).lines().count(),
+        text.lines().count() + 1,
+        "an argument cannot forge a line"
+    );
+}
+
+#[test]
+fn a_file_is_collected_as_the_tools_account_and_only_so_much_of_it() {
+    let command = host::collect_command("/tmp/it's").unwrap();
+    assert!(command.starts_with("sudo -u sag-tools bash -c '"));
+    for part in [
+        "[ -f \"$1\" ] && [ ! -L \"$1\" ] || { echo \"not a regular file\" >&2; exit 3; }",
+        "[ \"$(stat -c %s -- \"$1\")\" -le 67108864 ] || {",
+        "head -c 67108864 -- \"$1\" | base64 -w0' _ '/tmp/it'\\''s'",
+    ] {
+        assert!(command.contains(part), "{part}\n{command}");
+    }
+    assert!(
+        host::collect_command("--version")
+            .unwrap()
+            .ends_with("_ '--version'"),
+        "a path is an argument, never an option"
+    );
+    assert!(host::collect_command("a\0").is_none());
+    const { assert!(sag_isolation::gcp::OUTPUT_LIMIT > host::COLLECT_LIMIT / 3 * 4 + 4) };
 }
 
 #[test]
@@ -490,7 +629,7 @@ fn only_install_sources_the_configuration_names_open_the_firewall() {
     sources.hosts = vec!["proxy.golang.org".into(), "github.com".into()];
     let printed = "PIN proxy.golang.org 142.250.1.1\nPIN us-central1.gce.archive.ubuntu.com 34.1.2.3\nPIN security.ubuntu.com 91.189.91.1\n\
         PIN evil.example 6.6.6.6\nPIN notubuntu.com 7.7.7.7\nPIN github.com 169.254.169.254\nPIN github.com 127.0.0.1\nPIN github.com 10.1.1.1\n\
-        PIN github.com 192.168.0.1\nPIN github.com 100.64.0.1\nPIN github.com 0.0.0.0\nPIN github.com 224.0.0.1\nPIN github.com 2606:50c0::1\n\
+        PIN github.com 192.168.0.1\nPIN github.com 100.64.0.1\nPIN github.com 240.0.0.1\nPIN github.com 255.255.255.255\nPIN github.com 198.18.0.1\nPIN github.com 198.19.255.1\nPIN github.com 192.0.0.8\nPIN github.com 0.0.0.0\nPIN github.com 224.0.0.1\nPIN github.com 2606:50c0::1\n\
         PIN github.com not-an-ip\nPIN github.com 1.2.3.4 extra\nSPIN github.com 5.5.5.5\ngithub.com 8.8.8.8\nPIN github.com 140.82.112.3\nPIN github.com 140.82.112.3\n";
     let ips: Vec<String> = pinned(&sources, printed)
         .iter()
@@ -641,6 +780,19 @@ fn a_runner_is_controlled_only_under_a_system_that_gates_every_step() {
         },
         "exact action",
     );
+    // An approval that is not used up could be presented again.
+    let mut reusable = good.clone();
+    reusable
+        .gates
+        .get_mut(&"RunnerGate".into())
+        .unwrap()
+        .consumes_approval = false;
+    match reusable.validate() {
+        Ok(valid) => assert!(check(&valid, &roles)
+            .unwrap_err()
+            .contains("more than once")),
+        Err(e) => panic!("refused earlier than expected: {e:?}"),
+    }
     says(
         &|n| {
             n.origins.get_mut(&"engagement".into()).unwrap().entry = "Approver".into();
@@ -683,4 +835,144 @@ fn a_runner_is_controlled_only_under_a_system_that_gates_every_step() {
     assert!(check(&good.validate().unwrap(), &other_roles)
         .unwrap_err()
         .contains("no gate called Nope"));
+}
+
+#[test]
+fn a_search_keeps_only_the_name_itself_and_what_continues_it() {
+    let reply = |key: &str, out: &str| {
+        (
+            key.to_string(),
+            Output {
+                exit_code: Some(0),
+                stdout: out.into(),
+                stderr: String::new(),
+            },
+        )
+    };
+    let mut g = Gcloud::new(
+        "my-project",
+        Machine::default(),
+        Recorder {
+            replies: vec![
+                reply("instances list", "sagrun-aa-0123456789ab-vm\nsagrun-aa-0123456789abc-vm\nsagrun-aa-0123456789abcdef\n"),
+                reply("service-accounts list", "sagrun-aa-0123456789ab@my-project.iam.gserviceaccount.com\nsagrun-aa-0123456789abx@my-project.iam.gserviceaccount.com\n"),
+            ],
+            ..Recorder::default()
+        },
+    );
+    let names: Vec<String> = g
+        .list("sagrun-aa-0123456789ab")
+        .unwrap()
+        .into_iter()
+        .map(|f| f.name)
+        .collect();
+    assert_eq!(
+        names,
+        ["sagrun-aa-0123456789ab-vm", "sagrun-aa-0123456789ab"]
+    );
+}
+
+#[test]
+fn the_startup_script_is_handed_over_in_a_file_nobody_else_can_touch() {
+    use std::os::unix::fs::PermissionsExt;
+    // Looks at the file while the command "runs", as gcloud would.
+    struct Peek(Vec<(u32, u32, String)>);
+    impl Exec for Peek {
+        fn exec(
+            &mut self,
+            argv: &[String],
+            _stdin: &[u8],
+            _timeout: Duration,
+        ) -> Result<Output, CloudError> {
+            let path = argv
+                .iter()
+                .find_map(|a| a.strip_prefix("--metadata-from-file=startup-script="))
+                .expect("the script is passed as a file");
+            let path = std::path::Path::new(path);
+            let mode =
+                |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            self.0.push((
+                mode(path.parent().unwrap()),
+                mode(path),
+                std::fs::read_to_string(path).unwrap(),
+            ));
+            self.0.push((0, 0, path.display().to_string()));
+            Ok(Output {
+                exit_code: Some(0),
+                ..Output::default()
+            })
+        }
+    }
+    let mut g = Gcloud::new("my-project", Machine::default(), Peek(Vec::new()));
+    let spec = |name: &str| InstanceSpec {
+        name: name.into(),
+        placement: place(),
+        subnet: "s".into(),
+        identity: "i".into(),
+        max_lifetime: Duration::from_secs(600),
+        startup_script: "#!/bin/bash\necho hello\n".into(),
+        labels: BTreeMap::new(),
+        description: "d".into(),
+    };
+    g.create_instance(&spec("vm")).unwrap();
+    g.create_instance(&spec("vm")).unwrap();
+    let seen = &g.exec().0;
+    assert_eq!(
+        (seen[0].0, seen[0].1, seen[0].2.as_str()),
+        (0o700, 0o600, "#!/bin/bash\necho hello\n")
+    );
+    // A new place every time, not one that can be guessed from the name,
+    // and nothing is left afterwards.
+    assert_ne!(seen[1].2, seen[3].2);
+    assert!(!seen[1].2.contains("vm"));
+    for path in [&seen[1].2, &seen[3].2] {
+        assert!(
+            !std::path::Path::new(path).exists()
+                && !std::path::Path::new(path).parent().unwrap().exists()
+        );
+    }
+    assert_eq!(
+        Gcloud::new("my-project", Machine::default(), Recorder::default()).describe(),
+        "Google Cloud project my-project, machine e2-standard-2 with 30 GB, image ubuntu-os-cloud/ubuntu-2404-lts-amd64"
+    );
+}
+
+#[test]
+fn commands_on_this_machine_are_run_with_their_input_and_their_output_kept() {
+    use sag_isolation::gcp::SystemExec;
+    let argv = |script: &str| vec!["sh".to_string(), "-c".into(), script.into()];
+    let out = SystemExec
+        .exec(
+            &argv("cat; echo problem >&2; exit 3"),
+            b"hello",
+            Duration::from_secs(10),
+        )
+        .unwrap();
+    assert_eq!(
+        (out.exit_code, out.stdout.as_str(), out.stderr.as_str()),
+        (Some(3), "hello", "problem\n")
+    );
+    // More input and output than a pipe holds, both ways at once.
+    let big = vec![b'x'; 4 * 1024 * 1024];
+    let out = SystemExec
+        .exec(&argv("cat"), &big, Duration::from_secs(30))
+        .unwrap();
+    assert_eq!(out.stdout.len(), big.len());
+    // A command that never reads its input is not a failure.
+    assert!(SystemExec
+        .exec(&argv("true"), &big, Duration::from_secs(10))
+        .unwrap()
+        .succeeded());
+    // One that runs too long is ended.
+    let out = SystemExec
+        .exec(&argv("sleep 30"), b"", Duration::from_secs(1))
+        .unwrap();
+    assert!(!out.succeeded());
+    assert!(SystemExec
+        .exec(
+            &["/no/such/program".to_string()],
+            b"",
+            Duration::from_secs(1)
+        )
+        .is_ok_and(|o| !o.succeeded()));
 }

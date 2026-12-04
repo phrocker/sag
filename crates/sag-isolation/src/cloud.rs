@@ -171,6 +171,11 @@ pub trait Cloud {
     /// Deletes an identity.
     fn delete_identity(&mut self, name: &str) -> Result<(), CloudError>;
 
-    /// Everything that exists whose name starts with `prefix`.
+    /// Where machines are made and what they are made of, in a line, for
+    /// an approver to read: the account, the machine's size and its image.
+    fn describe(&self) -> String;
+
+    /// Everything that exists whose name is `prefix` or starts with
+    /// `prefix-`.
     fn list(&mut self, prefix: &str) -> Result<Vec<Found>, CloudError>;
 }

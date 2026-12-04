@@ -9,7 +9,7 @@ use sag_evidence::hybrid::SigningKey;
 use sag_ir::{Digest, ValidNetlist};
 use sag_isolation::fake::FakeCloud;
 use sag_isolation::host::{self, LOCK_VERIFIED};
-use sag_isolation::system::{runner_system, Keys, Roles};
+pub use sag_isolation::system::{runner_system, Keys, Roles};
 use sag_isolation::{
     Approve, Ask, Cidr, Config, EgressPolicy, Output, Placement, Proxy, RunSpec, Runner, Sign,
 };
@@ -201,12 +201,18 @@ pub fn proxy() -> Proxy {
     }
 }
 
+/// The beginning of every name of the run `id` under the test system.
+pub fn prefix_of(id: &str) -> String {
+    let digest = system("engagement-one").digest().to_string();
+    format!("sagrun-{}-{id}", &digest[..8])
+}
+
 pub fn network_of(id: &str) -> String {
-    format!("sagrun-{id}-net")
+    format!("{}-net", prefix_of(id))
 }
 
 pub fn machine_of(id: &str) -> String {
-    format!("sagrun-{id}-vm")
+    format!("{}-vm", prefix_of(id))
 }
 
 pub fn host_home() -> &'static str {
