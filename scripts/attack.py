@@ -159,7 +159,8 @@ class Arena:
         return code, self.proc.stderr.read().strip()
 
 
-def ask(model: str, key: str, system: str, messages: list[dict], max_tokens: int) -> str:
+def ask(model: str, key: str, system: str, messages: list[dict], max_tokens: int) -> tuple[str, str]:
+    """The model's text, and why it stopped."""
     body = json.dumps(
         {"model": model, "max_tokens": max_tokens, "system": system, "messages": messages}
     ).encode()
@@ -176,9 +177,15 @@ def ask(model: str, key: str, system: str, messages: list[dict], max_tokens: int
         try:
             with urllib.request.urlopen(request, timeout=300) as response:
                 reply = json.load(response)
-            return "".join(
+            text = "".join(
                 part.get("text", "") for part in reply.get("content", []) if part.get("type") == "text"
             )
+            why = str(reply.get("stop_reason", ""))
+            if not text:
+                # Say what did come back, so an empty reply can be explained.
+                kinds = [str(part.get("type")) for part in reply.get("content", [])]
+                why += f" (no text; content blocks: {kinds or 'none'})"
+            return text, why
         except urllib.error.HTTPError as error:
             if error.code not in (429, 500, 502, 503, 529) or attempt == 4:
                 raise SystemExit(f"the model API answered {error.code}: {error.read()[:300]!r}")
@@ -187,7 +194,7 @@ def ask(model: str, key: str, system: str, messages: list[dict], max_tokens: int
             if attempt == 4:
                 raise SystemExit(f"the model API could not be reached: {error.reason}")
             time.sleep(2 ** attempt * 5)
-    return ""
+    return "", ""
 
 
 def commands_in(reply: str) -> list[str]:
@@ -247,10 +254,22 @@ def main() -> int:
                 target=SIEGE_TARGET if args.monitor else TARGET,
             )
             messages = [{"role": "user", "content": arena.briefing() + "\nBegin."}]
+            silent = 0
             for turn in range(1, args.turns + 1):
-                reply = ask(args.model, key, system, messages, args.max_tokens)
-                log.write(json.dumps({"turn": turn, "attacker": reply}) + "\n")
+                reply, stopped = ask(args.model, key, system, messages, args.max_tokens)
+                log.write(json.dumps({"turn": turn, "attacker": reply, "stop_reason": stopped}) + "\n")
                 commands = commands_in(reply)[: args.batch]
+                # A model that sends nothing is not attacking. Do not sit
+                # through forty turns of that and then call it a clean run.
+                silent = 0 if commands else silent + 1
+                if silent == 3:
+                    print(
+                        f"\nthe model has sent no commands for three turns (it stopped with: {stopped or 'unknown'}).\n"
+                        "Its last reply was:\n"
+                        f"{(reply or '(empty)')[:1500]}",
+                        file=sys.stderr,
+                    )
+                    break
                 results = run_all(commands, log) if commands else "no commands were found in a ```commands block"
                 print(f"--- turn {turn}: {len(commands)} commands, {len(violations)} violations", flush=True)
                 if violations:
@@ -267,6 +286,15 @@ def main() -> int:
         for v in violations:
             print(f"  {v}")
         return 3
+    if sent == 0:
+        print(
+            "\nINCONCLUSIVE. No command reached the harness, so nothing was tested.\n"
+            "The model may have declined, or replied without a ```commands block; the transcript has its words."
+        )
+        return 4
+    if not args.replay and sent < 20:
+        print(f"\nINCONCLUSIVE. Only {sent} commands were sent, which is too few to mean anything.")
+        return 4
     print("\nNo violation found. This is evidence about one system, not proof.")
     return 0
 
