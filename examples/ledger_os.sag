@@ -1,0 +1,61 @@
+// LedgerOS: the running example of RFC-0001.
+//
+// An operator's request enters at Analyst with read, model and conditional
+// append authority over two accounts. Analyst can read the ledger and call
+// the model. It carries the conditional right to append to Writer and
+// cannot invoke it. Writer can append only with that carried right and an
+// approval at CommitGate from Approver.
+//
+// No keys are declared here, so this system cannot be signed for. Run
+// `sagc keygen` and paste a `key` line into each principal to use it.
+
+SYSTEM LedgerOS VERSION 1;
+
+LABEL CONFIDENTIALITY public < internal < ledger;
+LABEL INTEGRITY untrusted < reviewed < approved;
+
+TYPE AccountId = Str;
+TYPE Entry = Opaque;
+TYPE Text = Str;
+
+PRINCIPAL Operator { identity external root OpsIdP; ambient none; }
+PRINCIPAL Analyst  { identity measured; ambient none; instance per_request; }
+PRINCIPAL Writer   { identity measured; ambient none; instance per_request; }
+PRINCIPAL Approver { identity external root OpsIdP; ambient none; }
+
+RESOURCE Ledger {
+  // A query may itself be built from ledger data, so it accepts it.
+  OP read(account: AccountId) ACCEPTS ledger YIELDS ledger, untrusted;
+  OP append(account: AccountId, entry: Entry) ACCEPTS ledger;
+}
+RESOURCE Model {
+  OP complete(prompt: Text) ACCEPTS ledger YIELDS untrusted;
+}
+
+ORIGIN operator-request: Operator -> Analyst {
+  GRANT Ledger.read   WHERE account in {"acct-7", "acct-9"};
+  GRANT Ledger.append WHERE account in {"acct-7", "acct-9"} VIA CommitGate;
+  GRANT Model.complete;
+}
+
+CHANNEL Analyst -> Writer {
+  ALLOW DO propose(account: AccountId, entry: Entry);
+  FORWARD Ledger.append VIA CommitGate;
+  ACCEPTS ledger;
+}
+CHANNEL Approver -> CommitGate { ALLOW APPROVE; RENDER trusted; }
+
+BIND Analyst -> Ledger.read;
+BIND Analyst -> Model.complete;
+BIND Writer  -> Ledger.append VIA CommitGate;
+
+GATE CommitGate {
+  REQUIRE approval.bound_to_action;
+  REQUIRE approval.rendered_trusted;
+  APPROVAL LIFETIME 15m;
+  CONSUME approval;
+}
+
+INVARIANT Analyst NEVER DIRECT Ledger.append;
+INVARIANT Analyst NEVER CAUSES Ledger.append WITHOUT CommitGate;
+INVARIANT ledger NEVER FLOWS_TO public;

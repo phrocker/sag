@@ -1,6 +1,6 @@
 [package]
 name = "sag-compiler"
-description = "Authority synthesis: system description to netlist and artifacts"
+description = "The SAG system language: text to netlist and back"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,7 +13,5 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-sag-system.workspace = true
+sag-authority.workspace = true
 sag-ir.workspace = true
-sag-analysis.workspace = true
-sag-model.workspace = true

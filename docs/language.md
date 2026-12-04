@@ -1,0 +1,217 @@
+# The SAG system language
+
+A system is declared in a text file and compiled to a netlist. The
+netlist is what is validated, digested, signed for and enforced; the text
+is a way to write one. `sagc check FILE` compiles and validates,
+`sagc digest FILE` names the system, and `sagc fmt FILE` prints it in
+canonical form.
+
+This is the language of the `0.1` preview. It will change before 1.0.
+
+## An example
+
+`examples/ledger_os.sag` is the running example of RFC-0001, with
+comments. The `*.keyed.sag` files beside it are the three systems the
+test suite uses, with their published example keys: they check as valid,
+and anyone can sign for them, so they are for trying things and never
+for use.
+
+## Text
+
+- Comments start with `#` or `//` and run to the end of the line.
+- A name starts with a letter or `_` and continues with letters, digits,
+  `_`, and `-` between two of those: `acct-7`, `per_request`.
+- A string is in double quotes on one line. Inside it, `\"` is a quote and
+  `\\` is a backslash; no other escape exists.
+- A number is a 64-bit integer, with an optional leading `-`.
+- Layout does not matter. Declarations may come in any order.
+- Characters that cannot be seen or that reorder what is displayed are
+  refused wherever they appear, comments and strings included: control
+  codes other than tab and line ends, zero-width characters, and the
+  bidirectional marks and overrides. What a reviewer reads is then what
+  is compiled. Letters that merely look alike (a Cyrillic `а` in a
+  string) are not detected; names outside strings are ASCII only.
+
+## Declarations
+
+A file starts with its heading and then holds any number of declarations.
+
+```text
+SYSTEM <name> VERSION <number>;
+```
+
+### Labels
+
+```text
+LABEL CONFIDENTIALITY public < internal < secret;
+LABEL INTEGRITY untrusted < reviewed;
+```
+
+Lowest first. Each order is declared at most once. A label should belong
+to one order only.
+
+### Types
+
+```text
+TYPE AccountId = Str;
+```
+
+The built-in types are `Str`, `Int` and `Opaque`. A `TYPE` names one of
+them, or another declared type. A value of an `Opaque` parameter cannot be
+constrained.
+
+### Principals
+
+```text
+PRINCIPAL Analyst {
+  identity measured;            # or: identity external root <name>;
+  instance per_request;         # or: long_lived. per_request if absent
+  ambient none;                 # optional; says what is always true
+  key ed25519 "<64 hex digits>" ml_dsa_65 "<3904 hex digits>";
+}
+```
+
+`identity` is required. `key` is the hybrid verifying key the principal
+signs with; `sagc keygen` makes one. A principal without a key can be
+declared, but nothing it signs can be verified, and an approver must have
+one.
+
+### Resources
+
+```text
+RESOURCE Ledger {
+  OP read(account: AccountId) ACCEPTS ledger YIELDS ledger, untrusted;
+  OP append(account: AccountId, entry: Entry) ACCEPTS ledger;
+}
+```
+
+`ACCEPTS` is the highest confidentiality the operation's arguments may
+carry; without it the operation accepts only the lowest. `YIELDS` names
+what its result carries: at most one confidentiality label and one
+integrity label, in either order.
+
+### Privileges
+
+A privilege is written the same way wherever it appears:
+
+```text
+<Resource>.<operation> [WHERE <constraint> AND ...] [VIA <Gate>, ...]
+```
+
+A constraint is on one parameter, and each parameter is constrained at
+most once:
+
+| Form | Allows |
+|---|---|
+| `account in {"a", "b"}` | exactly these values (strings or numbers) |
+| `amount in 1..500` | the whole numbers from 1 to 500, both included |
+| `path prefix "/srv/"` | strings that start this way |
+
+`VIA` lists the gates every use must pass.
+
+### Origins
+
+```text
+ORIGIN operator-request: Operator -> Analyst {
+  GRANT Ledger.read WHERE account in {"acct-7", "acct-9"};
+  GRANT Ledger.append VIA CommitGate;
+}
+```
+
+Where authority enters: requests signed by `Operator` start at `Analyst`
+holding at most this. Without a name the origin is called
+`<principal>-request`, in lower case.
+
+### Channels
+
+```text
+CHANNEL Analyst -> Writer {
+  ALLOW DO propose(account: AccountId, entry: Entry);
+  FORWARD Ledger.append VIA CommitGate;
+  ACCEPTS ledger;
+  ENDORSES reviewed;
+}
+```
+
+`ALLOW DO` lists the verbs that may be sent; parameters shown after a verb
+are for the reader and are not kept. `FORWARD` is the most authority a
+message may carry. `ACCEPTS` is the highest confidentiality a message may
+carry. `ENDORSES` raises the receiver's integrity to the label: it is the
+only way integrity goes up, so use it for a channel from a reviewer and
+nowhere else. Without a name the channel is called `<from>-to-<to>`, in
+lower case; two channels between the same pair need names.
+
+### Bindings
+
+```text
+BIND Writer -> Ledger.append VIA CommitGate;
+```
+
+What the principal can do itself, if a request lets it. An effect happens
+only when the request's bound and the principal's bindings both allow it.
+
+### Gates and approvers
+
+```text
+GATE CommitGate {
+  REQUIRE approval.bound_to_action;
+  REQUIRE approval.rendered_trusted;
+  REQUIRE integrity >= reviewed;
+  APPROVAL LIFETIME 15m;          # s, m or h
+  CONSUME approval;
+}
+CHANNEL Approver -> CommitGate { ALLOW APPROVE; RENDER trusted; }
+```
+
+A `CHANNEL` to a gate that allows `APPROVE` names an approver and does
+nothing else. `RENDER trusted` there is for the reader; the gate's
+`REQUIRE approval.rendered_trusted` is what is enforced.
+
+### Joins
+
+```text
+JOIN Writer OVER analyst-to-writer, reviewer-to-writer;
+```
+
+`Writer` may combine messages that arrived over these channels on one
+request. The result holds no more than every one of them allows.
+
+### Declassifiers
+
+```text
+DECLASSIFY summary: Analyst FROM ledger TO Mail.send FIELD 64 BITS BUDGET 2;
+DECLASSIFY signoff: Analyst FROM ledger TO CHANNEL analyst-to-writer HUMAN VIA ReleaseGate BUDGET 1;
+```
+
+The only way data above a sink's level reaches it. `BUDGET` is the number
+of releases per request.
+
+### Invariants
+
+```text
+INVARIANT Analyst NEVER DIRECT Ledger.append;
+INVARIANT Analyst NEVER CAUSES Ledger.append WITHOUT CommitGate;
+INVARIANT ledger NEVER FLOWS_TO public;
+INVARIANT ledger NEVER FLOWS_TO RESOURCE Mail;
+```
+
+Claims about the system, recorded in the netlist and its digest.
+
+## What compiling does not check
+
+Compiling checks the text. Whether the names it uses exist, whether
+constraints fit their parameters, and whether the gates and keys make
+sense is validation, which `sagc check` runs next and reports in the same
+way.
+
+## Keys
+
+```text
+sagc keygen approver.key       # writes the secret; prints the key line
+sagc pubkey approver.key       # prints the key line again
+```
+
+The secret file holds two 32-byte seeds and is created readable by its
+owner only. `keygen` never writes over an existing file. Paste the printed
+`key` line into the principal. The system's digest covers every key, so
+changing a key makes a different system.
