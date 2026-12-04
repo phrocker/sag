@@ -38,12 +38,13 @@ jobs:
     - name: Generate ANTLR files
       working-directory: python-sag
       # The ANTLR jar is downloaded from Maven Central on first use, and
-      # that download fails now and then. Try a few times before giving up.
+      # that download fails now and then, sometimes for minutes at a time.
+      # Keep trying for about ten minutes before giving up.
       run: |
-        for attempt in 1 2 3 4 5; do
+        for attempt in 1 2 3 4 5 6 7 8 9 10; do
           if make generate; then exit 0; fi
           echo "attempt $attempt failed; waiting before trying again"
-          sleep $((attempt * 15))
+          sleep 60
         done
         exit 1
 
