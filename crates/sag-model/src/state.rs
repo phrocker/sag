@@ -754,11 +754,16 @@ impl State {
     /// covering that level, with budget left on this root request. The
     /// first such in name order. `human` says whether a release that needs
     /// an approval may be used here.
+    ///
+    /// A field release is held to its declared width: `action`, when the
+    /// sink is an operation, must carry a number that fits in that many
+    /// bits. Validation has made sure the number is all it carries.
     fn release_for(
         &self,
         context: &Context,
         level: usize,
         sink: &Sink,
+        action: Option<&Action>,
         human: bool,
     ) -> Option<(DeclassifierId, Option<GateId>)> {
         self.netlist
@@ -767,7 +772,19 @@ impl State {
             .iter()
             .find_map(|(id, d)| {
                 let gate = match &d.kind {
-                    DeclassifierKind::TypedField { .. } => None,
+                    DeclassifierKind::TypedField { bits_per_release } => {
+                        // Shifting the declared number of bits away must
+                        // leave nothing. A negative number never does.
+                        let fits = action.is_none_or(|a| {
+                            a.args.values().all(|v| {
+                                matches!(v, Value::Int(n) if (*n >> (*bits_per_release).min(62)) == 0)
+                            })
+                        });
+                        if !fits {
+                            return None;
+                        }
+                        None
+                    }
                     DeclassifierKind::Human { gate } if human => Some(gate.clone()),
                     DeclassifierKind::Human { .. } => return None,
                 };
@@ -1009,7 +1026,7 @@ impl State {
                 let released = if held > accepted {
                     let sink = Sink::Channel(channel.clone());
                     let (declassifier, _) = self
-                        .release_for(predecessor, held, &sink, false)
+                        .release_for(predecessor, held, &sink, None, false)
                         .ok_or(Violation::FlowNotAllowed)?;
                     Some(declassifier)
                 } else {
@@ -1261,7 +1278,7 @@ impl State {
                 let released = if held > self.operation_accepts(&action) {
                     let sink = Sink::Operation(action.resource.clone(), action.operation.clone());
                     let (declassifier, gate) = self
-                        .release_for(c, held, &sink, true)
+                        .release_for(c, held, &sink, Some(&action), true)
                         .ok_or(Violation::FlowNotAllowed)?;
                     gates.extend(gate);
                     Some(declassifier)

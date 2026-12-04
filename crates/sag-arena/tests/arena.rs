@@ -390,7 +390,7 @@ fn ledger_data_leaves_only_through_a_budgeted_release() {
     let mut s = Session::new(ledger_os_with_mail().validate().unwrap());
     ok(&mut s, "originate operator-request");
     // Before anything is read, mail is just mail.
-    ok(&mut s, "reserve 0 Mail.send(to=ops,band=low)");
+    ok(&mut s, "reserve 0 Mail.send(band=1)");
     ok(&mut s, "dispatch 0");
     ok(&mut s, "reserve 0 Ledger.read(account=acct-7)");
     ok(&mut s, "dispatch 1");
@@ -401,12 +401,12 @@ fn ledger_data_leaves_only_through_a_budgeted_release() {
     );
     // Now it is a release: twice to mail, three times to the notifier.
     for effect in [2, 3] {
-        ok(&mut s, "reserve 0 Mail.send(to=ops,band=high)");
+        ok(&mut s, "reserve 0 Mail.send(band=7)");
         ok(&mut s, &format!("dispatch {effect}"));
     }
     refused(
         &mut s,
-        "reserve 0 Mail.send(to=ops,band=high)",
+        "reserve 0 Mail.send(band=7)",
         Violation::FlowNotAllowed,
     );
     assert!(s

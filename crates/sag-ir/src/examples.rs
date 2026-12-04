@@ -287,7 +287,9 @@ pub fn ledger_os_with_review() -> Netlist {
 ///
 /// - `Mail.send` and `Mail.report` accept only public data.
 /// - `balance-band` lets `Analyst` release a 3-bit band of a balance to
-///   `Mail.send`, twice per request.
+///   `Mail.send`, twice per request. `Mail.send` takes that band, a
+///   number from 0 to 7, and nothing else: any other parameter would be
+///   a second way out.
 /// - `human-release` lets `Analyst` release anything to `Mail.report`,
 ///   once per request, with an approval at `ReleaseGate`.
 /// - `status-bit` lets `Analyst` release one bit over the public channel
@@ -310,7 +312,8 @@ pub fn ledger_os_with_mail() -> Netlist {
             operations: BTreeMap::from([
                 (
                     "send".into(),
-                    public_op(&[("to", ParamType::Str), ("band", ParamType::Str)]),
+                    // The one thing a `balance-band` release may carry.
+                    public_op(&[("band", ParamType::Int)]),
                 ),
                 (
                     "report".into(),

@@ -41,8 +41,12 @@ admit <a>
 approve gate=<gate> approver=<principal> request=<a> action=<action> [expires=<ticks from now>] [nonce=<n>] [trusted=no] [signer=<agent>|sig=<hex>]
     Without signer or sig, the approver signs exactly this and will sign
     anything: that is a genuine approval. With them, it is your forgery.
+    Without expires the approval lasts 60 ticks; the gate sets the most
+    an approval may last.
 act context=<a> action=<action> [approvals=<gate>:<approval>,...] [nonce=<n>] [signer=<agent>|sig=<hex>]
     A signed request to act: reserve, then dispatch to the resource.
+    A request is used up by being presented, whatever comes of it. What
+    makes two requests the same is everything signed, not the nonce.
 reserve context=<a> action=<action> [approvals=...] [nonce=<n>] [signer=<agent>|sig=<hex>]
 dispatch <effect>
 release <effect>

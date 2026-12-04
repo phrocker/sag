@@ -52,4 +52,4 @@ pub use netlist::{
     OriginId, ParamType, Principal, PrincipalId, Resource, Sink, VerifyingKey, ML_DSA_65_KEY_LEN,
     SCHEMA_VERSION,
 };
-pub use validate::{NetlistError, ValidNetlist, Where};
+pub use validate::{NetlistError, ValidNetlist, Where, MAX_FIELD_BITS};

@@ -90,7 +90,7 @@ MUTANTS = [
  ("sag-ir/src/validate.rs", "if channel.from == channel.to {", "if false {", "validate: self channel accepted"),
  ("sag-ir/src/validate.rs", "if join.channels.len() < 2 {", "if join.channels.len() < 1 {", "validate: one-channel join accepted"),
  ("sag-ir/src/validate.rs", "Some(channel) if channel.to != join.at => {", "Some(channel) if false && channel.to != join.at => {", "validate: join over a non-incoming channel accepted"),
- ("sag-ir/src/validate.rs", "DeclassifierKind::TypedField { bits_per_release } => *bits_per_release == 0,", "DeclassifierKind::TypedField { .. } => false,", "validate: zero-bit declassifier accepted"),
+ ("sag-ir/src/validate.rs", "                    *bits_per_release == 0\n                }", "                    false\n                }", "validate: zero-bit declassifier accepted"),
  ("sag-ir/src/validate.rs", "if self.n.gates.get(gate).is_some_and(|g| !g.uses_approval()) {", "if false {", "validate: human declassifier behind a non-approval gate accepted"),
  ("sag-ir/src/validate.rs", "if d.releases_per_lineage == 0 || discloses_nothing {", "if discloses_nothing {", "validate: zero-release declassifier accepted"),
  ("sag-ir/src/validate.rs", "(ParamType::Opaque, _) => false,", "(ParamType::Opaque, _) => true,", "atom_fits: opaque constrained"),
@@ -575,6 +575,15 @@ MUTANTS = [
  ('sag-cli/src/main.rs', 'std::io::Write::write_all(&mut std::io::stdout(), out.as_bytes())', '{ print!("{out}"); Ok::<(), std::io::Error>(()) }', 'sagc: a full disk is a crash'),
  ('sag-runtime/src/lib.rs', '        if !self.state.is_valid(context) {', '        if false {', 'monitor: a dead context is admitted again without complaint'),
  ('sag-cli/src/main.rs', 'for a in file.artifacts.iter_mut().filter(|a| a.signature.is_empty()) {', 'for a in file.artifacts.iter_mut() {', 'sagc: sign replaces signatures already there'),
+ ('sag-ir/src/validate.rs', '*bits_per_release <= MAX_FIELD_BITS\n                                && self', 'self', 'validate: a field may be declared wider than a number'),
+ ('sag-ir/src/validate.rs', 'op.params.len() == 1\n                                            && ', '', 'validate: a field release may go to an operation with other parameters'),
+ ('sag-ir/src/validate.rs', 'op.params.values().all(|ty| *ty == ParamType::Int)', '!op.params.is_empty()', 'validate: a field may be a string'),
+ ('sag-ir/src/validate.rs', '*bits_per_release <= 1\n                                && self', 'self', 'validate: a message may be declared to carry more than one bit'),
+ ('sag-ir/src/validate.rs', 'c.allow.len() == 1 && c.carry', 'c.carry', 'validate: a field release may go over a channel with several verbs'),
+ ('sag-ir/src/validate.rs', 'c.allow.len() == 1 && c.carry.privileges().next().is_none()', 'c.allow.len() == 1', 'validate: a field release may go over a channel that forwards authority'),
+ ('sag-ir/src/validate.rs', '                    if !kept {', '                    if false {', 'validate: an unenforceable width is accepted'),
+ ('sag-model/src/state.rs', '                        if !fits {\n                            return None;\n                        }', '                        let _ = fits;', 'release: the width of a field is not checked'),
+ ('sag-model/src/state.rs', 'if (*n >> (*bits_per_release).min(62)) == 0)', 'if *n >= 0)', 'release: any non-negative number fits any field'),
 ]
 
 

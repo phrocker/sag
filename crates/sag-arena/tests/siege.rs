@@ -382,7 +382,8 @@ fn a_random_attacker_never_gets_a_violation() {
             "Ledger.read(account=acct-7)",
             "Ledger.read(account=acct-1)",
             "Model.complete(prompt=p)",
-            "Mail.send(to=x,body=b)",
+            "Mail.send(band=3)",
+            "Mail.send(band=9)",
         ];
         let signers = [
             "",

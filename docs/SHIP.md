@@ -48,7 +48,7 @@ the work above; all block publishing.
 |---|---|
 | ✓ | MIT for the repository: confirmed by the owner, 2026-12-04 |
 | ✓ | Signatures stay hybrid (Ed25519 + ML-DSA-65) for the preview: decided by the owner, 2026-12-04. Hybrid is already quantum-safe, and the Ed25519 half hedges a young ML-DSA library |
-| ✓ | Attack harness run with a language model against the monitor: `claude-opus-4-8`, 40 turns, no violation. `claude-opus-5-5` and `claude-fable-5-2` declined the first brief. Details, the transcript and what the run did not cover are in `docs/attack-runs/`. Runs with the reworded brief are still to be made |
+| ✓ | Attack harness run with language models against the monitor, by the owner: `claude-opus-4-8` (60 commands) and `claude-opus-5-5` (630 commands), no violation in either. The second found that a field release was not held to its declared width; fixed. `claude-fable-5-2` declined. Transcripts and write-ups are in `docs/attack-runs/` |
 | ☐ | Confirm: a principal with no `instance` line is `long_lived`, the cautious reading. An independent review showed that `per_request` lets an agent that keeps memory between requests get round G3 and G4, so the default was changed |
 | ☐ | Reserve crate names and publish; tag the release |
 | ☐ | Delete the merged branches on GitHub (the tooling here cannot) |

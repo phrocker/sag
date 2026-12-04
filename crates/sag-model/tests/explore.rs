@@ -340,7 +340,11 @@ fn exhaustive_search_from_a_request_that_holds_ledger_data() {
     let analyst = originate(&mut start);
     let read = action("Ledger", "read", &[("account", "acct-7")]);
     invoke(&mut start, analyst, read, &[]).unwrap();
-    let mail_out = action("Mail", "send", &[("band", "acct-7"), ("to", "acct-7")]);
+    let mail_out = sag_authority::Action {
+        resource: "Mail".into(),
+        operation: "send".into(),
+        args: [("band".to_string(), sag_authority::Value::Int(1))].into(),
+    };
     invoke(&mut start, analyst, mail_out.clone(), &[]).unwrap();
     reserve(&mut start, analyst, mail_out, &[]).unwrap();
     send(

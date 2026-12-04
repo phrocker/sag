@@ -211,12 +211,32 @@ request. The result holds no more than every one of them allows.
 ### Declassifiers
 
 ```text
-DECLASSIFY summary: Analyst FROM ledger TO Mail.send FIELD 64 BITS BUDGET 2;
-DECLASSIFY signoff: Analyst FROM ledger TO CHANNEL analyst-to-writer HUMAN VIA ReleaseGate BUDGET 1;
+DECLASSIFY band:    Analyst FROM ledger TO Mail.send FIELD 3 BITS BUDGET 2;
+DECLASSIFY status:  Analyst FROM ledger TO CHANNEL analyst-to-notifier FIELD 1 BITS BUDGET 3;
+DECLASSIFY signoff: Analyst FROM ledger TO Mail.report HUMAN VIA ReleaseGate BUDGET 1;
 ```
 
 The only way data above a sink's level reaches it. `BUDGET` is the number
 of releases per request.
+
+`FIELD n BITS` is a release of a number. The width is enforced, so it is
+accepted only where it can be:
+
+- **To an operation**, the operation must take one `Int` parameter and
+  nothing else. That parameter is the field. A release must give a number
+  from 0 up to, not including, 2 to the power `n` (`n` at most 62); any
+  other is refused. Any second parameter would be a second way out, so
+  where a field release goes there is none: fix the recipient in the
+  resource, not in the call.
+- **Over a channel**, `n` must be 1, and the channel must allow one verb
+  and forward nothing. Such a message can say one thing only, that it was
+  sent, and that is the bit.
+
+With the budget, a request's field releases therefore add up to a known
+number of bits: 6 for `band` above.
+
+`HUMAN VIA <gate>` is a release that a person approves at the gate, for
+the exact action. What it reveals is whatever they approved.
 
 ### Invariants
 

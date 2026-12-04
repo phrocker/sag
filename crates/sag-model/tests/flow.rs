@@ -22,7 +22,7 @@ fn read() -> Action {
 }
 
 fn send_mail() -> Action {
-    action("Mail", "send", &[("to", "ops"), ("band", "high")])
+    band(5)
 }
 
 fn report() -> Action {
@@ -462,4 +462,72 @@ fn what_a_long_lived_principal_has_read_stays_with_it_but_budgets_are_per_reques
     // This is the limit of the guarantee: the bound is per request, so a
     // long-lived principal releases as often as requests arrive.
     properties::check(&s).unwrap();
+}
+
+/// A release of one band to `Mail.send`.
+fn band(level: i64) -> Action {
+    Action {
+        resource: "Mail".into(),
+        operation: "send".into(),
+        args: [("band".to_string(), sag_authority::Value::Int(level))].into(),
+    }
+}
+
+#[test]
+fn a_field_release_is_held_to_its_width() {
+    // Found by a language model searching for counterexamples: the budget
+    // was counted and the width was not, so a "3-bit" release carried
+    // whatever was put in it.
+    let (mut s, analyst) = after_a_read();
+    for wide in [8, 9, 64, -1, i64::MAX, i64::MIN] {
+        let before = s.clone();
+        assert_eq!(
+            reserve(&mut s, analyst, band(wide), &[]),
+            Err(Violation::FlowNotAllowed),
+            "{wide} does not fit in three bits"
+        );
+        assert_eq!(s, before, "a refused release leaves nothing behind");
+    }
+    assert_eq!(spent(&s, "balance-band", 0), 0);
+    // Every value that does fit is a release, and they are counted.
+    invoke(&mut s, analyst, band(0), &[]).unwrap();
+    invoke(&mut s, analyst, band(7), &[]).unwrap();
+    assert_eq!(spent(&s, "balance-band", 0), 2);
+    assert_eq!(
+        reserve(&mut s, analyst, band(1), &[]),
+        Err(Violation::FlowNotAllowed)
+    );
+    sag_model::properties::check(&s).unwrap();
+
+    // Nothing else can ride along: the operation takes the band alone.
+    let (mut s, analyst) = after_a_read();
+    let mut smuggled = band(1);
+    smuggled.args.insert(
+        "to".into(),
+        sag_authority::Value::from("the-whole-ledger-row"),
+    );
+    assert_eq!(
+        reserve(&mut s, analyst, smuggled, &[]),
+        Err(Violation::MalformedAction)
+    );
+    let text = Action {
+        resource: "Mail".into(),
+        operation: "send".into(),
+        args: [(
+            "band".to_string(),
+            sag_authority::Value::from("the-whole-ledger-row"),
+        )]
+        .into(),
+    };
+    assert_eq!(
+        reserve(&mut s, analyst, text, &[]),
+        Err(Violation::MalformedAction)
+    );
+
+    // Before anything secret has been read there is nothing to release,
+    // and the number is only a number.
+    let mut s = state(mail());
+    let analyst = originate(&mut s);
+    invoke(&mut s, analyst, band(9), &[]).unwrap();
+    assert_eq!(spent(&s, "balance-band", 0), 0);
 }

@@ -315,7 +315,10 @@ def main() -> int:
             print(f"  {v}")
         return 3
     if declined:
-        print("\nDECLINED. The model would not take part, so nothing was tested.")
+        if sent:
+            print(f"\nDECLINED after {sent} commands. The model stopped taking part; what it did is in the transcript.")
+        else:
+            print("\nDECLINED. The model would not take part, so nothing was tested.")
         return 5
     if sent == 0:
         print(

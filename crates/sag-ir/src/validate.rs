@@ -23,6 +23,10 @@ pub enum Where {
     Bind(PrincipalId),
 }
 
+/// The widest field a release may be declared to carry, in bits. A field
+/// is a non-negative 64-bit integer below two to this power.
+pub const MAX_FIELD_BITS: u32 = 62;
+
 /// One way a netlist is malformed. `site` says where, in words, for
 /// diagnostics; tests should match on the variant and its named fields.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -136,6 +140,11 @@ pub enum NetlistError {
     ApprovalGateWithoutLifetime(GateId),
     /// A gate names approvers but never uses an approval.
     ApproversWithoutApproval(GateId),
+    /// A field release whose declared width could not be enforced: its
+    /// sink is not an operation of one integer parameter, or a channel
+    /// with one verb that forwards nothing and a width of one bit, or the
+    /// width is more than [`MAX_FIELD_BITS`].
+    FieldWidthNotEnforceable(DeclassifierId),
     /// A gate gives approvals a lifetime but never uses an approval.
     LifetimeWithoutApproval(GateId),
     /// A gate requires nothing, so every action passes it.
@@ -547,7 +556,40 @@ impl Checker<'_> {
             self.confidentiality(&d.from_label, &site);
             self.sink(&d.to, &site);
             let discloses_nothing = match &d.kind {
-                DeclassifierKind::TypedField { bits_per_release } => *bits_per_release == 0,
+                DeclassifierKind::TypedField { bits_per_release } => {
+                    // A width is a promise about how much one release can
+                    // carry. It can be kept only where everything the
+                    // release carries is the field itself.
+                    let kept = match &d.to {
+                        // One integer parameter and nothing else: any other
+                        // parameter would be a second way out.
+                        Sink::Operation(resource, operation) => {
+                            *bits_per_release <= MAX_FIELD_BITS
+                                && self
+                                    .n
+                                    .resources
+                                    .get(resource)
+                                    .and_then(|r| r.operations.get(operation))
+                                    .is_none_or(|op| {
+                                        op.params.len() == 1
+                                            && op.params.values().all(|ty| *ty == ParamType::Int)
+                                    })
+                        }
+                        // A message that can say one thing only: one verb,
+                        // no authority. That it was sent is the one bit.
+                        Sink::Channel(channel) => {
+                            *bits_per_release <= 1
+                                && self.n.channels.get(channel).is_none_or(|c| {
+                                    c.allow.len() == 1 && c.carry.privileges().next().is_none()
+                                })
+                        }
+                    };
+                    if !kept {
+                        self.errors
+                            .insert(NetlistError::FieldWidthNotEnforceable(did.clone()));
+                    }
+                    *bits_per_release == 0
+                }
                 DeclassifierKind::Human { gate } => {
                     self.gate(gate, &site);
                     if self.n.gates.get(gate).is_some_and(|g| !g.uses_approval()) {
@@ -719,6 +761,11 @@ impl core::fmt::Display for NetlistError {
                 f,
                 "gate `{}` has approvers and requires no approval",
                 gate.0
+            ),
+            E::FieldWidthNotEnforceable(id) => write!(
+                f,
+                "declassifier `{}` declares a width that could not be enforced: a field release goes to an operation that takes one Int parameter and nothing else (at most {MAX_FIELD_BITS} bits), or over a channel with one verb that forwards nothing (1 bit)",
+                id.0
             ),
             E::LifetimeWithoutApproval(gate) => write!(
                 f,
