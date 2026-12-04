@@ -52,6 +52,9 @@ jobs:
     - name: The crates package as they would be published
       run: scripts/package_dry_run.sh
 
+    - name: Attack harness replays its fixed script against the monitor
+      run: python3 scripts/attack.py --monitor --system ledger --replay scripts/siege_smoke.txt --transcript /tmp/siege.jsonl
+
     - name: Core crates build without std
       run: cargo build -p sag-authority -p sag-ir -p sag-model --target thumbv7em-none-eabi
 

@@ -51,9 +51,8 @@ clock, crashes and revocation. A compromised agent has far less. So:
   system and a bounded number of turns.
 - **The "refused" count is the baseline.** Each refused `reserve` or
   `dispatch` is an effect that would have gone ahead with no enforcement.
-- **It attacks the model, not a runtime.** There is no runtime yet.
-  Nothing here says that code standing between an agent and a real
-  resource is correct.
+- **Without `--monitor` it attacks the model, not a runtime.** See the
+  next section for the monitor.
 - **It covers what the model covers:** containment, escalation, injection
   containment, bounded release, approval integrity and attribution.
   Bounded release is per request: it does not bound what a system
@@ -62,7 +61,46 @@ clock, crashes and revocation. A compromised agent has far less. So:
   to an account and the approver approves, the append happens. That is the
   policy working.
 
-CI replays `scripts/attack_smoke.txt` to check that the arena and the
+## Against the monitor
+
+```
+cargo run -q -p sag-arena -- --system ledger --monitor --briefing
+python3 scripts/attack.py --monitor --model <model id> --system ledger --turns 40
+```
+
+With `--monitor` the target is the reference monitor (`sag-runtime`) in
+front of a resource that records what it is asked to do, and the attacker
+is where someone who has taken over a deployment's agents would be:
+
+- it holds every agent's signing key, and writes and signs any artifact
+  and any request to act with them;
+- it does not hold the keys of the principals that start requests or
+  approve them. The operator starts requests when asked, at the origin's
+  full grant. The approver signs whatever approval it is asked for;
+- it can present bytes of its own as any signature, replay a request to
+  act, and move the clock forward.
+
+After each accepted command the arena checks two things. The monitor's
+state must satisfy `sag_model::properties`. And, without consulting the
+model, everything the resource was asked to do must be covered by a
+request the operator signed and, where every grant gates it, matched one
+for one by an approval the approver really signed for that exact action.
+The second check is deliberately crude and independent: it would catch a
+monitor and a model that were wrong in the same way. It runs after every
+line, whatever came of the line. What it knows: which requests the
+operator signed, whether the monitor admitted them and whether they have
+expired; which approvals the approver signed, for what action, and
+whether they have expired; and whether the system's grants or bindings
+put an approval gate on an action. What it does not know: which request
+or principal an effect was performed for, gates that apply only because
+of what a principal has read (releases), and whether a request to act was
+replayed. Those rest on the first check and on the tests of the monitor.
+
+The approver here approves anything, so "the attacker got an approved
+action performed" is not a win. What the attacker must not get is an
+action nobody signed for.
+
+CI replays `scripts/attack_smoke.txt` and `scripts/siege_smoke.txt` to check that the arena and the
 driver work.
 
 Three systems are built in: `ledger`, `review` (adds a reviewer and an

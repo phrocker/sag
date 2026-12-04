@@ -46,20 +46,28 @@ const SYMBOLS: [&str; 13] = [
     "->", ">=", "..", "{", "}", "(", ")", ";", ":", ",", ".", "<", "=",
 ];
 
-/// Whether a character would let the text a person reviews differ from
-/// the text that is compiled: control characters other than the usual
-/// white space, characters that reorder what is displayed, and characters
-/// with no width.
-fn hidden(c: char) -> bool {
-    (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-        || matches!(
-            c,
-            '\u{061C}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{202A}'..='\u{202E}'
-                | '\u{2060}'..='\u{2069}'
-                | '\u{FEFF}'
-        )
+/// Whether a character may appear in the text at all, given the one
+/// after it.
+///
+/// The text is a policy that people review, so what a reviewer sees must
+/// be what is compiled. Allowed: printable ASCII, tab, a line feed, a
+/// carriage return directly before a line feed, and letters and digits of
+/// other scripts. Refused, everywhere, comments and strings included:
+/// every other control code (a lone carriage return makes some editors and
+/// every terminal show a different line), other line and paragraph
+/// separators, spaces other than the ASCII space, characters with no width
+/// or that reorder the display, combining marks and variation selectors,
+/// symbols and punctuation outside ASCII, and letters that display as
+/// blank.
+fn allowed(c: char, next: Option<char>) -> bool {
+    match c {
+        '\n' | '\t' | ' '..='~' => true,
+        '\r' => next == Some('\n'),
+        _ if c.is_ascii() => false,
+        // Letters that are shown as nothing.
+        '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}' | '\u{3164}' | '\u{FFA0}' => false,
+        _ => c.is_alphanumeric(),
+    }
 }
 
 pub(crate) fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
@@ -74,13 +82,13 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
     // Before anything else, and everywhere: a comment or a string is no
     // place to hide a character either.
     let (mut l, mut col) = (1usize, 1usize);
-    for &c in &chars {
-        if hidden(c) {
+    for (at, &c) in chars.iter().enumerate() {
+        if !allowed(c, chars.get(at + 1).copied()) {
             return Err(fail(
                 l,
                 col,
                 &format!(
-                    "the character U+{:04X} cannot be seen, or changes the order text is shown in; it is not allowed anywhere, comments and strings included",
+                    "the character U+{:04X} is not allowed anywhere, comments and strings included: it cannot be seen, or looks like something else, or changes how the text is shown",
                     c as u32
                 ),
             ));

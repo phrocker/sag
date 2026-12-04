@@ -62,7 +62,7 @@ fn principals() {
     let a = &n.principals[&"A".into()];
     assert_eq!(
         (&a.identity, a.instance, &a.key),
-        (&Identity::Measured, Instance::PerRequest, &None)
+        (&Identity::Measured, Instance::LongLived, &None)
     );
     let b = &n.principals[&"B".into()];
     assert_eq!(
@@ -409,9 +409,69 @@ fn text_that_cannot_be_reviewed_is_refused() {
     // the display, have no width, or are control codes are refused
     // wherever they are, including where they would otherwise be ignored.
     let hidden = [
-        '\u{202E}', '\u{202A}', '\u{202D}', '\u{2066}', '\u{2067}', '\u{2069}', '\u{200E}',
-        '\u{200F}', '\u{061C}', '\u{200B}', '\u{200D}', '\u{2060}', '\u{FEFF}', '\u{0000}',
-        '\u{0007}', '\u{001B}', '\u{007F}', '\u{0085}', '\u{000B}', '\u{000C}',
+        '\u{202E}',
+        '\u{202A}',
+        '\u{202D}',
+        '\u{2066}',
+        '\u{2067}',
+        '\u{2069}',
+        '\u{200E}',
+        '\u{200F}',
+        '\u{061C}',
+        '\u{200B}',
+        '\u{200D}',
+        '\u{2060}',
+        '\u{FEFF}',
+        '\u{0000}',
+        '\u{0007}',
+        '\u{001B}',
+        '\u{007F}',
+        '\u{0085}',
+        '\u{000B}',
+        '\u{000C}',
+        // Soft hyphen, combining marks and joiners, variation selectors.
+        '\u{00AD}',
+        '\u{034F}',
+        '\u{0300}',
+        '\u{180B}',
+        '\u{180E}',
+        '\u{FE00}',
+        '\u{FE0F}',
+        '\u{E0100}',
+        '\u{E01EF}',
+        // Letters and symbols shown as blank.
+        '\u{115F}',
+        '\u{1160}',
+        '\u{17B4}',
+        '\u{17B5}',
+        '\u{3164}',
+        '\u{FFA0}',
+        '\u{2800}',
+        // Spaces that are not the space, and other line ends.
+        '\u{00A0}',
+        '\u{1680}',
+        '\u{2000}',
+        '\u{200A}',
+        '\u{202F}',
+        '\u{205F}',
+        '\u{3000}',
+        '\u{2028}',
+        '\u{2029}',
+        // Annotation and musical controls, tags.
+        '\u{FFF9}',
+        '\u{FFFB}',
+        '\u{1D173}',
+        '\u{1D17A}',
+        '\u{E0001}',
+        '\u{E0020}',
+        '\u{E007F}',
+        // Punctuation that passes for ASCII.
+        '\u{2010}',
+        '\u{2013}',
+        '\u{2018}',
+        '\u{201C}',
+        '\u{FF0D}',
+        '\u{037E}',
     ];
     for c in hidden {
         for text in [
@@ -434,6 +494,53 @@ fn text_that_cannot_be_reviewed_is_refused() {
     )
     .unwrap();
     assert_eq!(compile(&print(&n)).unwrap(), n);
+}
+
+#[test]
+fn an_unclosed_bracket_cannot_swallow_what_follows() {
+    // Found in review: the bracket after a verb used to be skipped up to
+    // the next `)` anywhere, taking declarations with it and moving a
+    // FORWARD from one channel to another.
+    let text = "SYSTEM S VERSION 1;
+CHANNEL a: Analyst -> Writer {
+  ALLOW DO ask(question: Str;
+}
+INVARIANT Analyst NEVER CAUSES Ledger.write WITHOUT G;
+CHANNEL b: Reviewer -> Writer {
+  ALLOW DO propose(entry: Str);
+  FORWARD Ledger.write;
+}";
+    let d = compile(text).unwrap_err();
+    assert_eq!((d.line, d.column), (3, 29));
+    let closed = text.replace("ask(question: Str;", "ask(question: Str);");
+    let n = compile(&closed).unwrap();
+    assert_eq!(n.channels.len(), 2);
+    assert_eq!(n.invariants.len(), 1);
+    assert!(n.channels[&"a".into()].carry.privileges().next().is_none());
+    assert!(n.channels[&"b".into()].carry.privileges().next().is_some());
+}
+
+#[test]
+fn a_line_cannot_be_hidden_behind_a_carriage_return_or_a_separator() {
+    // Found in review: a comment ends at a line feed only, so a lone
+    // carriage return, or U+2028, made an editor show `VIA G` on a line of
+    // its own while the compiler saw it inside the comment.
+    for hide in [
+        "\r", "\u{2028}", "\u{2029}", "\u{0085}", "\u{000B}", "\u{000C}",
+    ] {
+        let text =
+            format!("SYSTEM S VERSION 1;\nBIND W -> R.o   # gated by review{hide}  VIA G\n;\n");
+        let d = compile(&text).expect_err("accepted");
+        assert_eq!(d.line, 2, "{hide:?}");
+        assert!(d.message.contains("not allowed"));
+        let overwrite =
+            format!("SYSTEM S VERSION 1;\nBIND W -> R.o; #{hide}BIND W -> R.o VIA G;\n");
+        assert!(compile(&overwrite).is_err(), "{hide:?}");
+    }
+    // A carriage return is part of a line end and nothing else.
+    assert!(compile("SYSTEM S VERSION 1;\r\nBIND W -> R.o VIA G;\r\n").is_ok());
+    assert!(compile("SYSTEM S VERSION 1;\r").is_err());
+    assert!(compile("SYSTEM S VERSION 1;\r\r\n").is_err());
 }
 
 #[test]

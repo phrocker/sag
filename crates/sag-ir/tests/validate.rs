@@ -811,3 +811,42 @@ fn the_mail_example_is_well_formed() {
         .validate()
         .expect("LedgerOS with mail is well-formed");
 }
+
+#[test]
+fn a_gate_must_check_something() {
+    // Found in review: these read as checks and let everything through.
+    let mut n = ledger_os();
+    n.gates.insert("Nothing".into(), Gate::default());
+    rejected_with(
+        n,
+        |e| matches!(e, NetlistError::GateRequiresNothing(g) if g.0 == "Nothing"),
+    );
+
+    let mut n = ledger_os();
+    n.gates.insert(
+        "HumanSignoff".into(),
+        Gate {
+            approval_lifetime_secs: Some(300),
+            ..Gate::default()
+        },
+    );
+    rejected_with(
+        n.clone(),
+        |e| matches!(e, NetlistError::LifetimeWithoutApproval(g) if g.0 == "HumanSignoff"),
+    );
+    rejected_with(
+        n,
+        |e| matches!(e, NetlistError::GateRequiresNothing(g) if g.0 == "HumanSignoff"),
+    );
+
+    // A gate that only demands integrity checks something.
+    let mut n = ledger_os();
+    n.gates.insert(
+        "Clean".into(),
+        Gate {
+            requires: BTreeSet::from([GatePredicate::IntegrityAtLeast("reviewed".into())]),
+            ..Gate::default()
+        },
+    );
+    assert!(n.validate().is_ok());
+}

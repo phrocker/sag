@@ -15,30 +15,29 @@ Last updated 2026-12-03.
 | | What | Evidence |
 |---|---|---|
 | ✓ | Authority algebra (`sag-authority`) | exhaustive and randomized tests, 45 injected faults caught |
-| ✓ | Netlist and validation (`sag-ir`) | 184 injected faults caught |
+| ✓ | Netlist and validation (`sag-ir`) | 193 injected faults caught |
 | ✓ | Canonical encoding and digest | 226 single-point variants; SHA-256 against FIPS vectors |
-| ✓ | Transition model, all six guarantees (`sag-model`) | about 128,000 explored states; mutation tested |
+| ✓ | Transition model, all six guarantees (`sag-model`) | about 128,000 explored states; 168 injected faults caught |
 | ✓ | G1, G2, G6 proved | Lean, no axioms, rebuilt in CI |
 | ✓ | Signed approvals and contexts | attacker with stolen agent keys, checked against the model |
 | ✓ | Post-quantum signatures (`sag-evidence`) | hybrid Ed25519 + ML-DSA-65; cross-checked against a second implementation |
 | ✓ | Reference monitor (`sag-runtime`) | end-to-end attacker test, 15 injected faults caught |
 | ✓ | Format written down | `docs/rfc/0002-signed-artifacts.md` |
-| ✓ | System language and compiler (`sag-compiler`) | text and netlist round-trip for every example; 3,000 damaged texts per example never panic; 65 injected faults caught |
-| ✓ | `sagc check`, `digest`, `fmt`, `keygen`, `pubkey` (`sag-cli`) | run as a user would in tests; 9 injected faults caught |
+| ✓ | System language and compiler (`sag-compiler`) | text and netlist round-trip for every example; 3,000 damaged texts per example never panic; 92 injected faults caught, with the evidence format |
+| ✓ | `sagc check`, `digest`, `fmt`, `keygen`, `pubkey` (`sag-cli`) | run as a user would in tests; 24 injected faults caught, with `sign` and `verify` |
 | ✓ | Language reference | `docs/language.md`, `examples/` |
-| ✓ | Evidence in files: `sagc sign`, `sagc verify` | signed with the tool and accepted by the library, and the reverse; 11 ways of taking more refused, each for its stated reason; 27 injected faults caught |
+| ✓ | Evidence in files: `sagc sign`, `sagc verify` | signed with the tool and accepted by the library, and the reverse; 11 ways of taking more refused, each for its stated reason |
 | ✓ | Getting-started guide | `docs/guide.md`; every command in it is run in CI |
 | ✓ | `SECURITY.md` | what is claimed, how strongly, what is assumed, what is not covered |
 | ✓ | RFC-0001 in the repository | `docs/rfc/0001-authority-synthesis.md` |
 | ✓ | Front page points to the authority stack | `README.md` |
 | ✓ | Version `0.1.0-preview.1`, changelog, packaging dry run | `CHANGELOG.md`, `docs/RELEASING.md`; `scripts/package_dry_run.sh` packages and builds all seven crates |
+| ✓ | The attack harness drives the monitor (`sag-arena --monitor`) | the attacker holds agent keys only; a second, cruder check that does not consult the model judges what the resource was asked to do (its limits are in `crates/sag-arena/README.md`); 12,000 random commands over three systems, no violation |
 | ✓ | A monitor example to run | `cargo run -p sag-runtime --example ledger`, run in CI |
 
 ## To do before the preview
 
-| | What | Why it blocks |
-|---|---|---|
-| ☐ | The attack harness drives the monitor, not only the model | the monitor is what a deployment would run |
+Nothing is left here. What remains is under "Needs the owner".
 
 ## Needs the owner
 
@@ -49,7 +48,8 @@ the work above; all block publishing.
 |---|---|
 | ☐ | Confirm MIT for the repository root (the `LICENSE` file is proposed) |
 | ☐ | Hybrid or pure post-quantum signatures; ML-DSA-65 or 87 |
-| ☐ | Run the attack harness with a frontier model (`scripts/attack.py`, needs an API key) and record the result |
+| ☐ | Run the attack harness with a frontier model against the monitor and record the result: `python3 scripts/attack.py --monitor --model <id> --system mail --turns 40` (needs an API key) |
+| ☐ | Confirm: a principal with no `instance` line is `long_lived`, the cautious reading. An independent review showed that `per_request` lets an agent that keeps memory between requests get round G3 and G4, so the default was changed |
 | ☐ | Reserve crate names and publish; tag the release |
 | ☐ | Delete the merged branches on GitHub (the tooling here cannot) |
 

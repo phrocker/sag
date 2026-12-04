@@ -18,10 +18,10 @@ TYPE AccountId = Str;
 TYPE Entry = Opaque;
 TYPE Text = Str;
 
-PRINCIPAL Operator { identity external root OpsIdP; ambient none; }
+PRINCIPAL Operator { identity external root OpsIdP; ambient none; instance per_request; }
 PRINCIPAL Analyst  { identity measured; ambient none; instance per_request; }
 PRINCIPAL Writer   { identity measured; ambient none; instance per_request; }
-PRINCIPAL Approver { identity external root OpsIdP; ambient none; }
+PRINCIPAL Approver { identity external root OpsIdP; ambient none; instance per_request; }
 
 RESOURCE Ledger {
   // A query may itself be built from ledger data, so it accepts it.

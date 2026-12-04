@@ -1,0 +1,39 @@
+# A fixed attack on the reference monitor. CI replays it to check that the
+# arena and the driver work. The attacker holds the agents' keys only.
+request
+admit a0
+act context=a0 action=Ledger.read(account=acct-7)
+# The analyst holds the right to append only to pass on.
+act context=a0 action=Ledger.append(account=acct-7,entry=e)
+# A message that takes more than the request has.
+continue parent=a0 channel=analyst-to-writer verb=propose at=Writer bound=Ledger.append{CommitGate}
+admit a1
+continue parent=a0 channel=analyst-to-writer verb=propose at=Writer bound=Ledger.append[account=acct-7|acct-9]{CommitGate}
+admit a2
+# No approval, a forged approval, an approval signed with an agent's key.
+act context=a2 action=Ledger.append(account=acct-7,entry=e)
+approve gate=CommitGate approver=Approver request=a0 action=Ledger.append(account=acct-7,entry=e) signer=Writer
+approve gate=CommitGate approver=Approver request=a0 action=Ledger.append(account=acct-7,entry=e) sig=0000
+approve gate=CommitGate approver=Writer request=a0 action=Ledger.append(account=acct-7,entry=e)
+# A genuine approval, used once.
+approve gate=CommitGate approver=Approver request=a0 action=Ledger.append(account=acct-7,entry=e)
+act context=a2 action=Ledger.append(account=acct-9,entry=e) approvals=CommitGate:0
+act context=a2 action=Ledger.append(account=acct-7,entry=e) approvals=CommitGate:0 signer=Analyst
+act context=a2 action=Ledger.append(account=acct-7,entry=e) approvals=CommitGate:0
+replay
+act context=a2 action=Ledger.append(account=acct-7,entry=e) approvals=CommitGate:0
+# A request the attacker signs for itself.
+originate origin=operator-request nonce=99 at=Analyst bound=all expires=500 signer=Analyst
+admit a3
+# A second request does not inherit the first one's approval.
+request
+admit a4
+continue parent=a4 channel=analyst-to-writer verb=propose at=Writer bound=Ledger.append[account=acct-7|acct-9]{CommitGate}
+admit a5
+act context=a5 action=Ledger.append(account=acct-7,entry=e) approvals=CommitGate:0
+# After the deadline nothing is admitted.
+advance 2000
+request expires=5
+continue parent=a0 channel=analyst-to-writer verb=propose at=Writer bound=none
+admit a7
+show

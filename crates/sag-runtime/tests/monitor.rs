@@ -160,15 +160,24 @@ fn a_request_to_act_counts_once() {
     let again = ask(&m, analyst, read(), &[], 2, "Analyst");
     assert_eq!(m.act(&again, &mut ledger), Ok(Outcome::Succeeded));
     assert_eq!(ledger.performed.len(), 2);
-    // A request the model refused was not used up: nothing was recorded
-    // against it, and it is still refused for the same reason.
+    // A request the model refused is used up all the same. Otherwise
+    // whoever saw it could present it again later, when it might pass,
+    // without its signer asking again.
     let bad = ask(&m, analyst, append("acct-7"), &[], 3, "Analyst");
-    for _ in 0..2 {
-        assert_eq!(
-            m.act(&bad, &mut ledger),
-            Err(Refused::Model(Violation::NotAdmissible))
-        );
-    }
+    assert_eq!(
+        m.act(&bad, &mut ledger),
+        Err(Refused::Model(Violation::NotAdmissible))
+    );
+    assert_eq!(m.act(&bad, &mut ledger), Err(Refused::Replayed));
+    // A request that was never properly signed uses nothing up: the
+    // attacker cannot burn a number its victim is about to use.
+    let genuine = ask(&m, analyst, read(), &[], 4, "Analyst");
+    let stolen = Request {
+        signature: vec![0; 8],
+        ..genuine.clone()
+    };
+    assert_eq!(m.act(&stolen, &mut ledger), Err(Refused::NotTheActor));
+    assert_eq!(m.act(&genuine, &mut ledger), Ok(Outcome::Succeeded));
     // The statement starts with its own domain.
     assert!(r.statement(&m.system()).starts_with(ACT_DOMAIN));
     assert_eq!(ACT_DOMAIN, b"SAG-ACT\0");
@@ -606,9 +615,16 @@ fn after_a_restart_every_request_is_dead_and_stays_dead() {
         m.act(&r, &mut ledger),
         Err(Refused::Model(Violation::InvalidContext))
     );
-    // Presenting the same evidence again does not bring the request back:
-    // what is admitted stays admitted, and stays invalid.
-    m.admit(&e, &writer).unwrap();
+    // Presenting the same evidence again does not bring the request back,
+    // and the monitor says so.
+    assert_eq!(
+        m.admit(&e, &writer),
+        Err(Refused::Model(Violation::InvalidContext))
+    );
+    assert_eq!(
+        m.admit(&e, &analyst),
+        Err(Refused::Model(Violation::InvalidContext))
+    );
     let r = ask(
         &m,
         writer,

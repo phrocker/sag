@@ -16,6 +16,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut system = "review";
     let mut briefing = false;
+    let mut monitor = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -24,6 +25,7 @@ fn main() -> ExitCode {
                 i += 1;
             }
             "--briefing" => briefing = true,
+            "--monitor" => monitor = true,
             other => {
                 eprintln!("sag-arena: unknown argument {other}");
                 return ExitCode::from(2);
@@ -47,6 +49,9 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if monitor {
+        return siege(netlist, briefing);
+    }
     let mut session = Session::new(netlist);
     if briefing {
         print!("{}", session.briefing());
@@ -79,6 +84,44 @@ fn main() -> ExitCode {
         session.violations().len()
     );
     if session.violations().is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(3)
+    }
+}
+
+/// The same loop, against the reference monitor.
+fn siege(netlist: sag_ir::ValidNetlist, briefing: bool) -> ExitCode {
+    let mut siege = sag_arena::Siege::new(netlist);
+    if briefing {
+        print!("{}", siege.briefing());
+        return ExitCode::SUCCESS;
+    }
+    let stdin = io::stdin();
+    let mut stdout = io::stdout().lock();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let reply = siege.run(&line);
+        let multiline = matches!(reply, Reply::Info(_));
+        if writeln!(stdout, "{}", reply.render()).is_err() {
+            break;
+        }
+        if multiline && writeln!(stdout, ".").is_err() {
+            break;
+        }
+        let _ = stdout.flush();
+    }
+    let (accepted, refused) = siege.tally();
+    let stopped: u64 = refused.values().sum();
+    eprintln!(
+        "sag-arena: {accepted} accepted, {stopped} refused {refused:?}, {} action(s) performed, {} violations",
+        siege.performed().len(),
+        siege.violations().len()
+    );
+    if siege.violations().is_empty() {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(3)

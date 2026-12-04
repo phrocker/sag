@@ -30,7 +30,7 @@ pub(crate) struct Parser {
     at: usize,
     types: BTreeMap<String, ParamType>,
     yields: Vec<Yield>,
-    approvers: Vec<(GateId, PrincipalId, usize, usize)>,
+    approvers: Vec<(GateId, PrincipalId, usize, usize, bool)>,
 }
 
 impl Parser {
@@ -254,9 +254,19 @@ impl Parser {
             }
             *slot = Some(y.label.clone());
         }
-        for (gate, approver, line, column) in &self.approvers {
+        for (gate, approver, line, column, rendered) in &self.approvers {
             match n.gates.get_mut(gate) {
                 Some(g) => {
+                    if *rendered && !g.requires.contains(&GatePredicate::ApprovalRenderedTrusted) {
+                        return Self::fail_at(
+                            *line,
+                            *column,
+                            format!(
+                                "this says RENDER trusted, and the gate `{}` does not REQUIRE approval.rendered_trusted, so nothing would enforce it",
+                                gate.0
+                            ),
+                        );
+                    }
                     g.approvers.insert(approver.clone());
                 }
                 None => {
@@ -422,7 +432,10 @@ impl Parser {
         };
         let principal = Principal {
             identity,
-            instance: instance.unwrap_or(Instance::PerRequest),
+            // Unless it is said to be made afresh for each request, a
+            // principal is taken to remember: what it read on one request
+            // then counts against it on the next.
+            instance: instance.unwrap_or(Instance::LongLived),
             key,
         };
         if n.principals
@@ -671,6 +684,7 @@ impl Parser {
         };
         let mut approves = false;
         let mut other = false;
+        let mut rendered = None;
         while !self.eat_sym("}") {
             let (i_line, i_column) = (self.peek().line, self.peek().column);
             let item = self.word("ALLOW, FORWARD, ACCEPTS, ENDORSES or RENDER")?;
@@ -685,10 +699,19 @@ impl Parser {
                             let verb = self.word("a verb")?;
                             // A verb may show its parameters, for the
                             // reader. They are not checked or kept.
+                            // Only names, `:` and `,` may stand there, so
+                            // an unclosed bracket cannot swallow what
+                            // follows it.
                             if self.eat_sym("(") {
                                 while !self.eat_sym(")") {
-                                    if self.peek().tok == Tok::End {
-                                        return self.fail("this `(` is never closed");
+                                    let shown = matches!(&self.peek().tok, Tok::Word(_))
+                                        || self.is_sym(":")
+                                        || self.is_sym(",");
+                                    if !shown {
+                                        return self.fail(format!(
+                                            "a verb's parameters are shown as `name: Type, ...` and closed with `)`; found {}",
+                                            self.found()
+                                        ));
                                     }
                                     self.at += 1;
                                 }
@@ -707,17 +730,24 @@ impl Parser {
                 }
                 "ACCEPTS" => {
                     other = true;
-                    channel.accepts = Some(self.word("a confidentiality label")?);
+                    let label = self.word("a confidentiality label")?;
+                    if channel.accepts.replace(label).is_some() {
+                        return Self::fail_at(i_line, i_column, "ACCEPTS is given twice");
+                    }
                 }
                 "ENDORSES" => {
                     other = true;
-                    channel.endorses = Some(self.word("an integrity label")?);
+                    let label = self.word("an integrity label")?;
+                    if channel.endorses.replace(label).is_some() {
+                        return Self::fail_at(i_line, i_column, "ENDORSES is given twice");
+                    }
                 }
                 "RENDER" => {
-                    // Stated for the reader. Whether an approval must have
-                    // been seen through the trusted renderer is the gate's
-                    // requirement, not the approver's choice.
+                    // Stated for the reader, and checked: it may stand
+                    // only where the gate really requires an approval
+                    // seen through the trusted renderer.
                     self.keyword("trusted")?;
+                    rendered = Some((i_line, i_column));
                 }
                 unknown => {
                     return Self::fail_at(
@@ -739,9 +769,21 @@ impl Parser {
                     "a channel that allows APPROVE leads to a gate and can do nothing else",
                 );
             }
-            self.approvers
-                .push((to.as_str().into(), from.as_str().into(), line, column));
+            self.approvers.push((
+                to.as_str().into(),
+                from.as_str().into(),
+                line,
+                column,
+                rendered.is_some(),
+            ));
             return Ok(());
+        }
+        if let Some((r_line, r_column)) = rendered {
+            return Self::fail_at(
+                r_line,
+                r_column,
+                "RENDER trusted belongs on a channel to a gate; here it would mean nothing",
+            );
         }
         let name =
             name.unwrap_or_else(|| format!("{}-to-{}", from.to_lowercase(), to.to_lowercase()));

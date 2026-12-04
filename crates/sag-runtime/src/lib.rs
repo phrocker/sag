@@ -201,7 +201,13 @@ impl Monitor {
             verifier.verify(evidence, tip, self.now())?
         };
         debug_assert_eq!(verified.id, *tip);
-        self.build(evidence, tip)?;
+        let context = self.build(evidence, tip)?;
+        // A context admitted before and dead since (revoked, terminated,
+        // expired, or from before a restart) is not admitted by being
+        // presented again.
+        if !self.state.is_valid(context) {
+            return Err(Refused::Model(Violation::InvalidContext));
+        }
         Ok(())
     }
 
@@ -330,12 +336,16 @@ impl Monitor {
         if self.acted.contains(&fingerprint) {
             return Err(Refused::Replayed);
         }
+        // One signed request is one attempt, whatever comes of it. If it
+        // is refused it stays used: otherwise anyone who saw it could
+        // present it again later, when the state has changed, without the
+        // principal that signed it asking again.
+        self.acted.insert(fingerprint);
         self.state.apply(Event::Reserve {
             context,
             action: request.action.clone(),
             approvals: request.approvals.clone(),
         })?;
-        self.acted.insert(fingerprint);
         self.state
             .effects()
             .last()

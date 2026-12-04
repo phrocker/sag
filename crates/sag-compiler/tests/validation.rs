@@ -112,6 +112,19 @@ fn every_problem_names_what_is_wrong() {
         "gate `G` has approvers and requires no approval",
     );
     says(
+        &with("GATE G { }"),
+        "gate `G` requires nothing, so every action would pass it",
+    );
+    says(
+        &with("GATE HumanSignoff { APPROVAL LIFETIME 5m; }"),
+        "gate `HumanSignoff` gives approvals a lifetime and requires no approval",
+    );
+    // A gate that only demands integrity is a real gate.
+    assert_eq!(
+        problems(&with("GATE G { REQUIRE integrity >= strong; }")),
+        Vec::<String>::new()
+    );
+    says(
         &with("DECLASSIFY d: A FROM high TO R.o FIELD 0 BITS BUDGET 1;"),
         "declassifier `d` can never release anything",
     );

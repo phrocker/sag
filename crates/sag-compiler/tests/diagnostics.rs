@@ -198,7 +198,42 @@ fn approvers_and_gates() {
     says("GATE G { DESTROY approval; }", "not `DESTROY`");
     says("CHANNEL A -> B { RENDER untrusted; }", "expected `trusted`");
     says("CHANNEL A -> B { BLOCK x; }", "not `BLOCK`");
-    says("CHANNEL A -> B { ALLOW DO v(x: T; }", "never closed");
+    says(
+        "CHANNEL A -> B { ALLOW DO v(x: T; }",
+        "a verb's parameters are shown as",
+    );
+    says(
+        "CHANNEL A -> B { ALLOW DO v(x: T",
+        "found the end of the text",
+    );
+    says(
+        "CHANNEL A -> B { ALLOW DO v(x: \"T\"); }",
+        "a verb's parameters are shown as",
+    );
+    says(
+        "CHANNEL A -> B { ALLOW DO v((x)); }",
+        "a verb's parameters are shown as",
+    );
+    says(
+        "CHANNEL A -> B { ACCEPTS low; ACCEPTS high; }",
+        "ACCEPTS is given twice",
+    );
+    says(
+        "CHANNEL A -> B { ENDORSES weak; FORWARD R.o; ENDORSES strong; }",
+        "ENDORSES is given twice",
+    );
+    says(
+        "CHANNEL A -> B { RENDER trusted; }",
+        "belongs on a channel to a gate",
+    );
+    says(
+        "CHANNEL A -> B { ALLOW DO v; RENDER trusted; }",
+        "belongs on a channel to a gate",
+    );
+    says(
+        "GATE G { REQUIRE approval.bound_to_action; }\nCHANNEL A -> G { ALLOW APPROVE; RENDER trusted; }",
+        "does not REQUIRE approval.rendered_trusted",
+    );
 }
 
 #[test]
