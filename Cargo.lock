@@ -307,10 +307,8 @@ dependencies = [
 name = "sag-compiler"
 version = "0.0.0"
 dependencies = [
- "sag-analysis",
+ "sag-authority",
  "sag-ir",
- "sag-model",
- "sag-system",
 ]
 
 [[package]]
