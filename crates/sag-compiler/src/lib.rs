@@ -1,7 +1,7 @@
 //! The SAG system language.
 //!
 //! A system is declared as text and compiled to a [`Netlist`], the data
-//! everything else works from. [`compile`] reads the text; [`print`]
+//! everything else works from. [`compile`] reads the text; [`print()`]
 //! writes a netlist back out as text that compiles to the same netlist.
 //!
 //! ```text

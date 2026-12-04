@@ -602,3 +602,121 @@ fn atom_fits(atom: &Atom, ty: ParamType) -> bool {
         (ParamType::Int, Atom::Prefix(_)) | (ParamType::Str, Atom::Range { .. }) => false,
     }
 }
+
+impl core::fmt::Display for Where {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Where::Origin(id) => write!(f, "the grant of origin `{}`", id.0),
+            Where::Channel(id) => write!(f, "what channel `{}` forwards", id.0),
+            Where::Bind(id) => write!(f, "what is bound to `{}`", id.0),
+        }
+    }
+}
+
+impl core::fmt::Display for NetlistError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        use NetlistError as E;
+        match self {
+            E::UnsupportedSchema(v) => write!(f, "schema version {v} is not supported"),
+            E::BadLabelDeclaration { label } => write!(
+                f,
+                "the label `{label}` is empty or appears twice in its order"
+            ),
+            E::UnknownConfidentialityLabel { label, site } => {
+                write!(f, "`{label}` is not a confidentiality label ({site})")
+            }
+            E::UnknownIntegrityLabel { label, site } => {
+                write!(f, "`{label}` is not an integrity label ({site})")
+            }
+            E::UnknownPrincipal { principal, site } => {
+                write!(f, "`{}` is not a declared principal ({site})", principal.0)
+            }
+            E::UnknownResource { resource, site } => {
+                write!(f, "`{}` is not a declared resource ({site})", resource.0)
+            }
+            E::UnknownOperation {
+                resource,
+                operation,
+                site,
+            } => write!(
+                f,
+                "`{}.{}` is not a declared operation ({site})",
+                resource.0, operation.0
+            ),
+            E::UnknownGate { gate, site } => {
+                write!(f, "`{}` is not a declared gate ({site})", gate.0)
+            }
+            E::UnknownChannel { channel, site } => {
+                write!(f, "`{}` is not a declared channel ({site})", channel.0)
+            }
+            E::UnknownParameter {
+                location,
+                resource,
+                operation,
+                param,
+            } => write!(
+                f,
+                "{location} constrains `{param}`, which `{}.{}` does not take",
+                resource.0, operation.0
+            ),
+            E::ConstraintTypeMismatch {
+                location,
+                resource,
+                operation,
+                param,
+            } => write!(
+                f,
+                "{location} constrains `{param}` of `{}.{}` with values of the wrong type",
+                resource.0, operation.0
+            ),
+            E::SelfChannel(id) => write!(f, "channel `{}` leads back to where it starts", id.0),
+            E::JoinTooSmall(at) => {
+                write!(f, "a join at `{}` names fewer than two channels", at.0)
+            }
+            E::JoinChannelNotIncoming { at, channel } => write!(
+                f,
+                "a join at `{}` names channel `{}`, which does not lead there",
+                at.0, channel.0
+            ),
+            E::ApprovalGateWithoutApprover(gate) => write!(
+                f,
+                "gate `{}` needs an approval, and nobody may approve at it",
+                gate.0
+            ),
+            E::ApproverWithoutKey { gate, principal } => write!(
+                f,
+                "`{}` approves at gate `{}` and has no key, so its approvals could not be checked",
+                principal.0, gate.0
+            ),
+            E::SharedKey(a, b) => {
+                write!(f, "`{}` and `{}` share a key, or one half of one", a.0, b.0)
+            }
+            E::MalformedKey(principal) => {
+                write!(f, "the key of `{}` is not a key", principal.0)
+            }
+            E::ApprovalGateWithoutLifetime(gate) => write!(
+                f,
+                "gate `{}` needs an approval and gives approvals no lifetime",
+                gate.0
+            ),
+            E::ApproversWithoutApproval(gate) => write!(
+                f,
+                "gate `{}` has approvers and requires no approval",
+                gate.0
+            ),
+            E::ApproverCanInvokeGatedRight { gate, principal } => write!(
+                f,
+                "`{}` approves at gate `{}` and can also invoke what the gate guards",
+                principal.0, gate.0
+            ),
+            E::DeclassifierGateWithoutApproval { declassifier, gate } => write!(
+                f,
+                "declassifier `{}` releases through gate `{}`, which requires no approval",
+                declassifier.0, gate.0
+            ),
+            E::EmptyDeclassifier(id) => {
+                write!(f, "declassifier `{}` can never release anything", id.0)
+            }
+        }
+    }
+}

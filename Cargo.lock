@@ -300,7 +300,8 @@ name = "sag-cli"
 version = "0.0.0"
 dependencies = [
  "sag-compiler",
- "sag-protocol",
+ "sag-evidence",
+ "sag-ir",
 ]
 
 [[package]]

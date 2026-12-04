@@ -23,13 +23,15 @@ Last updated 2026-12-03.
 | ✓ | Post-quantum signatures (`sag-evidence`) | hybrid Ed25519 + ML-DSA-65; cross-checked against a second implementation |
 | ✓ | Reference monitor (`sag-runtime`) | end-to-end attacker test, 15 injected faults caught |
 | ✓ | Format written down | `docs/rfc/0002-signed-artifacts.md` |
+| ✓ | System language and compiler (`sag-compiler`) | text and netlist round-trip for every example; 3,000 damaged texts per example never panic; 65 injected faults caught |
+| ✓ | `sagc check`, `digest`, `fmt`, `keygen`, `pubkey` (`sag-cli`) | run as a user would in tests; 9 injected faults caught |
+| ✓ | Language reference | `docs/language.md`, `examples/` |
 
 ## To do before the preview
 
 | | What | Why it blocks |
 |---|---|---|
-| ☐ | A netlist can be read from a file | today a system exists only as Rust code |
-| ☐ | A command-line tool: validate, digest, verify evidence | nothing can be checked outside the test suite |
+| ☐ | Evidence in files: `sagc sign` and `sagc verify` | signed contexts can be made and checked only from Rust |
 | ☐ | The attack harness drives the monitor, not only the model | the monitor is what a deployment would run |
 | ☐ | A getting-started guide and a workspace README | nobody else can pick it up |
 | ☐ | `SECURITY.md`: what is claimed, assumed and out of scope | a security tool must say this in one place |
@@ -54,7 +56,8 @@ the work above; all block publishing.
 - **The message grammar in Rust.** SAG 1.2.3 messages are still parsed
   only by the Java and Python implementations. The compatibility corpus
   is in place for a Rust port.
-- **A text language for systems, and its compiler.** A netlist is data.
+- **Checking a system's invariants.** `INVARIANT` lines are recorded and
+  digested. Nothing yet decides whether they hold for every run.
 - **WebAssembly guests.**
 - **Proofs of G3, G4, G5.** They are explored and mutation tested.
 - **More than one monitor per system**, and recovery after a restart.

@@ -959,13 +959,15 @@ impl Parser {
                     FlowTarget::AcceptingAtMost(self.word("a confidentiality label, or RESOURCE")?)
                 },
             },
-            other => return Self::fail_at(
-                line,
-                column,
-                format!(
+            other => {
+                return Self::fail_at(
+                    line,
+                    column,
+                    format!(
                     "an invariant says NEVER DIRECT, NEVER CAUSES or NEVER FLOWS_TO; not `{other}`"
                 ),
-            ),
+                )
+            }
         };
         self.sym(";")?;
         n.invariants.insert(invariant);

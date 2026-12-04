@@ -31,6 +31,11 @@ jobs:
     - name: Test
       run: cargo test --workspace
 
+    - name: Documentation builds without warnings
+      run: cargo doc --workspace --no-deps
+      env:
+        RUSTDOCFLAGS: -D warnings
+
     - name: Crate boundaries
       run: python3 scripts/check_crate_boundaries.py
 
@@ -50,7 +55,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crate: [sag-authority, sag-ir, sag-model, sag-evidence, sag-runtime]
+        crate: [sag-authority, sag-ir, sag-model, sag-evidence, sag-runtime, sag-compiler, sag-cli]
 
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
