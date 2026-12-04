@@ -442,11 +442,11 @@ fn a_random_attacker_never_gets_a_violation() {
             };
             match s.run(&line) {
                 Reply::Violated(what) => panic!("system {which}: {line}\n{what}"),
-                Reply::Accepted(what) => {
-                    if what.contains(" written") || what.contains("is a request") {
-                        let handle: usize = what[1..what.find(' ').unwrap()].parse().unwrap();
-                        artifacts = artifacts.max(handle + 1);
-                    }
+                Reply::Accepted(what)
+                    if what.contains(" written") || what.contains("is a request") =>
+                {
+                    let handle: usize = what[1..what.find(' ').unwrap()].parse().unwrap();
+                    artifacts = artifacts.max(handle + 1);
                 }
                 _ => {}
             }
