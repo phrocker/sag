@@ -86,7 +86,7 @@ MUTANTS = [
  ("sag-ir/src/validate.rs", "if gate.approvers.is_empty() {", "if false {", "validate: approval gate without approver accepted"),
  ("sag-ir/src/validate.rs", "if !gate.approval_lifetime_secs.is_some_and(|secs| secs > 0) {", "if gate.approval_lifetime_secs.is_none() {", "validate: zero approval lifetime accepted"),
  ("sag-ir/src/validate.rs", "if !gate.approval_lifetime_secs.is_some_and(|secs| secs > 0) {", "if false {", "validate: missing approval lifetime accepted"),
- ("sag-ir/src/validate.rs", "} else if !gate.approvers.is_empty() {", "} else if false {", "validate: approvers without approval accepted"),
+ ("sag-ir/src/validate.rs", "                if !gate.approvers.is_empty() {\n                    self.errors\n                        .insert(NetlistError::ApproversWithoutApproval", "                if false {\n                    self.errors\n                        .insert(NetlistError::ApproversWithoutApproval", "validate: approvers without approval accepted"),
  ("sag-ir/src/validate.rs", "if channel.from == channel.to {", "if false {", "validate: self channel accepted"),
  ("sag-ir/src/validate.rs", "if join.channels.len() < 2 {", "if join.channels.len() < 1 {", "validate: one-channel join accepted"),
  ("sag-ir/src/validate.rs", "Some(channel) if channel.to != join.at => {", "Some(channel) if false && channel.to != join.at => {", "validate: join over a non-incoming channel accepted"),

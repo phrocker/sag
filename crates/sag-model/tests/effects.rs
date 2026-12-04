@@ -1518,6 +1518,20 @@ fn an_action_must_be_exactly_the_call_the_operation_declares() {
         reserve(&mut s, writer, entry(None), &["CommitGate"]),
         Err(Violation::MalformedAction)
     );
+    // The right number of arguments, one of them under another name.
+    let renamed = Action {
+        resource: "Ledger".into(),
+        operation: "append".into(),
+        args: [
+            ("account".to_string(), Value::from("acct-7")),
+            ("note".to_string(), Value::from("e")),
+        ]
+        .into(),
+    };
+    assert_eq!(
+        reserve(&mut s, writer, renamed, &["CommitGate"]),
+        Err(Violation::MalformedAction)
+    );
     for value in [Value::Int(3), Value::from("e")] {
         // Well-formed: what stops these is the missing approval.
         assert_ne!(
@@ -1525,4 +1539,45 @@ fn an_action_must_be_exactly_the_call_the_operation_declares() {
             Err(Violation::MalformedAction)
         );
     }
+}
+
+#[test]
+fn a_number_is_not_a_string_and_a_string_is_not_a_number() {
+    use sag_authority::{Constraint, Value};
+    use sag_ir::{Operation, ParamType};
+    // The examples have no integer parameter, so give the ledger one.
+    let mut n = ledger_os();
+    let count = Operation {
+        params: [("limit".to_string(), ParamType::Int)].into(),
+        ..Operation::default()
+    };
+    n.resources
+        .get_mut(&"Ledger".into())
+        .unwrap()
+        .operations
+        .insert("count".into(), count);
+    let p = || Privilege::new("Ledger", "count", Constraint::any(), Vec::<GateId>::new()).unwrap();
+    n.origins
+        .get_mut(&"operator-request".into())
+        .unwrap()
+        .grant
+        .insert(p())
+        .unwrap();
+    n.binds
+        .get_mut(&"Analyst".into())
+        .unwrap()
+        .insert(p())
+        .unwrap();
+    let mut s = state(n.validate().unwrap());
+    let analyst = originate(&mut s);
+    let count = |v: Value| Action {
+        resource: "Ledger".into(),
+        operation: "count".into(),
+        args: [("limit".to_string(), v)].into(),
+    };
+    assert_eq!(
+        reserve(&mut s, analyst, count(Value::from("10")), &[]),
+        Err(Violation::MalformedAction)
+    );
+    assert!(reserve(&mut s, analyst, count(Value::Int(10)), &[]).is_ok());
 }
