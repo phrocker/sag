@@ -56,15 +56,58 @@ pub const RUN_COMMAND: &str = r#"sudo bash -c 's=$(cat); exec bash -c "$s" < /de
 /// Runs programs on this machine.
 pub struct SystemExec;
 
-/// Reads at most [`OUTPUT_LIMIT`] bytes and throws the rest away, so that
-/// the program is never blocked and memory is never exhausted.
-fn capped(mut from: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+/// What a reader thread has kept so far, and whether it has finished.
+type Kept = std::sync::Arc<std::sync::Mutex<(Vec<u8>, bool)>>;
+
+/// Reads at most `limit` bytes into what is kept and throws the
+/// rest away, so that the program is never blocked and memory is never
+/// exhausted.
+fn capped(mut from: impl Read + Send + 'static, limit: u64) -> Kept {
+    let kept: Kept = Kept::default();
+    let into = kept.clone();
     std::thread::spawn(move || {
-        let mut kept = Vec::new();
-        let _ = from.by_ref().take(OUTPUT_LIMIT).read_to_end(&mut kept);
-        let _ = std::io::copy(&mut from, &mut std::io::sink());
-        kept
-    })
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            let n = match from.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            let mut held = into
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let room = usize::try_from(limit)
+                .unwrap_or(usize::MAX)
+                .saturating_sub(held.0.len());
+            held.0.extend_from_slice(&buffer[..n.min(room)]);
+        }
+        into.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .1 = true;
+    });
+    kept
+}
+
+/// What was kept, waiting a moment for the reader to finish. Something
+/// the program started may have outlived it and still hold the pipe open;
+/// that is not waited for.
+fn taken(kept: Option<Kept>) -> String {
+    let Some(kept) = kept else {
+        return String::new();
+    };
+    for _ in 0..50 {
+        if kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .1
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let held = kept
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    String::from_utf8_lossy(&held.0).into_owned()
 }
 
 impl Exec for SystemExec {
@@ -74,35 +117,71 @@ impl Exec for SystemExec {
         stdin: &[u8],
         timeout: Duration,
     ) -> Result<Output, CloudError> {
+        SystemExec::run(argv, stdin, timeout, OUTPUT_LIMIT)
+    }
+}
+
+impl SystemExec {
+    /// Runs `argv` with `stdin` as its input for at most `timeout`,
+    /// keeping at most `limit` bytes of its output and as much of its
+    /// error output. When the time is up, the program and everything it
+    /// started are ended.
+    pub fn run(
+        argv: &[String],
+        stdin: &[u8],
+        timeout: Duration,
+        limit: u64,
+    ) -> Result<Output, CloudError> {
         let fail = |what: &str, e: std::io::Error| CloudError(format!("{what} {}: {e}", argv[0]));
-        // `timeout` from coreutils ends a command that runs too long.
-        let mut child = Command::new("timeout")
-            .arg("--signal=KILL")
-            .arg(timeout.as_secs().max(1).to_string())
-            .args(argv)
+        let mut command = Command::new(&argv[0]);
+        command
+            .args(&argv[1..])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| fail("could not start", e))?;
+            .stderr(Stdio::piped());
+        // A process group of its own, so that when its time is up the
+        // program and everything it started can be ended together.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = command.spawn().map_err(|e| fail("could not start", e))?;
         // Output is read while input is written, so that neither side can
-        // fill a pipe and stop the other.
-        let stdout = child.stdout.take().map(capped);
-        let stderr = child.stderr.take().map(capped);
+        // fill a pipe and stop the other, and input is written off this
+        // thread, so that a program that never reads cannot hold it up.
+        let stdout = child.stdout.take().map(|out| capped(out, limit));
+        let stderr = child.stderr.take().map(|out| capped(out, limit));
         if let Some(mut input) = child.stdin.take() {
-            // A command that does not read its input closes the pipe; that
-            // is not a failure of the command.
-            let _ = input.write_all(stdin);
+            let bytes = stdin.to_vec();
+            std::thread::spawn(move || {
+                // A command that does not read its input closes the pipe;
+                // that is not a failure of the command.
+                let _ = input.write_all(&bytes);
+            });
         }
-        let status = child.wait().map_err(|e| fail("could not wait for", e))?;
-        let text = |reader: Option<std::thread::JoinHandle<Vec<u8>>>| {
-            let bytes = reader.and_then(|r| r.join().ok()).unwrap_or_default();
-            String::from_utf8_lossy(&bytes).into_owned()
+        let deadline = std::time::Instant::now() + timeout.max(Duration::from_secs(1));
+        let status = loop {
+            match child
+                .try_wait()
+                .map_err(|e| fail("could not wait for", e))?
+            {
+                Some(status) => break status,
+                None if std::time::Instant::now() >= deadline => {
+                    let group = format!("-{}", child.id());
+                    let _ = Command::new("kill")
+                        .args(["-KILL", "--", &group])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                    let _ = child.kill();
+                    break child.wait().map_err(|e| fail("could not wait for", e))?;
+                }
+                None => std::thread::sleep(Duration::from_millis(20)),
+            }
         };
         Ok(Output {
             exit_code: status.code(),
-            stdout: text(stdout),
-            stderr: text(stderr),
+            stdout: taken(stdout),
+            stderr: taken(stderr),
         })
     }
 }

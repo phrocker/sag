@@ -958,6 +958,19 @@ fn commands_on_this_machine_are_run_with_their_input_and_their_output_kept() {
         .exec(&argv("cat"), &big, Duration::from_secs(30))
         .unwrap();
     assert_eq!(out.stdout.len(), big.len());
+    // Only so much of what a program prints is kept, and a program that
+    // prints more is not held up by it.
+    let out = SystemExec::run(
+        &argv("head -c 3000000 /dev/zero; head -c 3000000 /dev/zero >&2; echo done"),
+        b"",
+        Duration::from_secs(30),
+        1000,
+    )
+    .unwrap();
+    assert_eq!(
+        (out.stdout.len(), out.stderr.len(), out.exit_code),
+        (1000, 1000, Some(0))
+    );
     // A command that never reads its input is not a failure.
     assert!(SystemExec
         .exec(&argv("true"), &big, Duration::from_secs(10))
@@ -968,13 +981,58 @@ fn commands_on_this_machine_are_run_with_their_input_and_their_output_kept() {
         .exec(&argv("sleep 30"), b"", Duration::from_secs(1))
         .unwrap();
     assert!(!out.succeeded());
+    // One that runs too long is ended, with everything it started, and
+    // promptly: nothing is left holding the pipes.
+    let began = std::time::Instant::now();
+    let out = SystemExec
+        .exec(
+            &argv("sleep 31.4159 & sleep 31.4159"),
+            b"",
+            Duration::from_secs(1),
+        )
+        .unwrap();
+    assert!(!out.succeeded());
+    assert!(
+        began.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        began.elapsed()
+    );
+    let still = SystemExec
+        .exec(
+            &["pgrep".to_string(), "-f".into(), "^sleep 31.4159$".into()],
+            b"",
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    assert_eq!(
+        still.exit_code,
+        Some(1),
+        "something it started is still running: {}",
+        still.stdout
+    );
+    // Something that outlives the program, in a session of its own, is not
+    // waited for either.
+    let began = std::time::Instant::now();
+    let out = SystemExec
+        .exec(
+            &argv("setsid sleep 4 & echo started"),
+            b"",
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    assert_eq!(out.stdout, "started\n");
+    assert!(
+        began.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        began.elapsed()
+    );
     assert!(SystemExec
         .exec(
             &["/no/such/program".to_string()],
             b"",
             Duration::from_secs(1)
         )
-        .is_ok_and(|o| !o.succeeded()));
+        .is_err());
 }
 
 #[test]
