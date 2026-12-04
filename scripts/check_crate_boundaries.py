@@ -30,6 +30,7 @@ ALLOWED = {
     "sag-cli": {"sag-compiler", "sag-protocol", "sag-ir", "sag-analysis", "sag-evidence", "sag-model"},
     # A test instrument: a text interface to the model, for attacking it.
     "sag-arena": {"sag-authority", "sag-ir", "sag-model", "sag-evidence", "sag-runtime"},
+    "sag-isolation": {"sag-authority", "sag-ir", "sag-model", "sag-runtime", "sag-evidence"},
     # Signature verification over canonical statements. Not core: it uses an external Ed25519 crate.
     "sag-evidence": {"sag-authority", "sag-ir"},
 }

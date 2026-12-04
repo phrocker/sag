@@ -126,6 +126,14 @@ on a path nobody thought to explore, can be there.
   blank, combining or reordering character we know of. Letters of
   different scripts that merely look alike (a Cyrillic `а`) are not
   told apart. Keep names and strings ASCII if that matters to you.
+- **`sag-isolation`'s confinement of a machine.** The guarantees above
+  cover its three gated steps: none is carried out without the approver's
+  and the controller's signatures over that exact step. That the machine
+  is then confined rests on the cloud's firewall and on rules the machine
+  sets on itself, which are not part of what is claimed here and have not
+  been run against a real project. Its README says what they do and do
+  not cover; in particular, root on the machine can reach the cloud's
+  metadata address.
 - **The Java and Python libraries, the demos and the benchmarks.**
 
 ## Dependencies that matter

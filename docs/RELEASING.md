@@ -22,7 +22,9 @@ The last section cannot be undone and is the owner's.
 `sag-compiler`, `sag-cli`, in that order: each depends only on those
 before it.
 
-Not published: `sag-arena` (a tool for attacking the model), and
+Not published: `sag-arena` (a tool for attacking the model),
+`sag-isolation` (cloud runners; its Google Cloud backend has not been run
+against a real project), and
 `sag-syntax`, `sag-protocol`, `sag-system`, `sag-analysis`, `sag-wasm`,
 which are places kept for later milestones and hold nothing yet.
 

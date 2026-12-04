@@ -127,6 +127,7 @@ covered (covert channels, denial of service, the approver's judgement).
 | `sag-compiler` | The system language and the evidence file format |
 | `sag-cli` | `sagc`: `check`, `digest`, `fmt`, `keygen`, `pubkey`, `sign`, `verify` |
 | `sag-arena` | A harness for attacking the model or the monitor, by script or with a language model |
+| `sag-isolation` | Disposable, network-locked machines in a cloud account, each step approved and signed under a system. Google Cloud first; not yet run against a real project |
 
 The first three build without the standard library and depend on nothing
 outside this repository.

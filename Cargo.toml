@@ -14,6 +14,7 @@ members = [
     "crates/sag-cli",
     "crates/sag-arena",
     "crates/sag-evidence",
+    "crates/sag-isolation",
 ]
 
 [workspace.package]
@@ -42,6 +43,7 @@ sag-system = { path = "crates/sag-system", version = "=0.1.0-preview.1" }
 sag-analysis = { path = "crates/sag-analysis", version = "=0.1.0-preview.1" }
 sag-compiler = { path = "crates/sag-compiler", version = "=0.1.0-preview.1" }
 sag-runtime = { path = "crates/sag-runtime", version = "=0.1.0-preview.1" }
+sag-isolation = { path = "crates/sag-isolation", version = "=0.1.0-preview.1" }
 sag-wasm = { path = "crates/sag-wasm", version = "=0.1.0-preview.1" }
 sag-evidence = { path = "crates/sag-evidence", version = "=0.1.0-preview.1" }
 

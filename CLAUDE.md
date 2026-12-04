@@ -44,6 +44,7 @@ CI runs all of these. A change is not done until they pass.
 | `sag-compiler` | System language and evidence file format (lexer, parser, printer) | authority, ir, model |
 | `sag-cli` | `sagc` | compiler, ir, model, evidence |
 | `sag-arena` | Attack harness: `Session` against the model, `Siege` against the monitor | model, evidence, runtime |
+| `sag-isolation` | Disposable cloud runners whose `provision`, `lock_egress` and `destroy` are gated by the monitor. `Cloud` is the provider trait; `gcp` shells out to `gcloud`; `fake` is the in-memory cloud the tests use. The live test needs `--features live-gcp` and a project | authority, ir, model, runtime (evidence in tests) |
 
 `sag-syntax`, `sag-protocol`, `sag-system`, `sag-analysis` and `sag-wasm` are empty places kept for later milestones. `formal/` holds the Lean proofs of G1, G2 and G6. `scripts/check_crate_boundaries.py` is the authority on dependencies; change it deliberately.
 

@@ -1,0 +1,25 @@
+[package]
+name = "sag-isolation"
+description = "Disposable cloud runners with locked egress, each step a signed and approved SAG action."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+sag-authority.workspace = true
+sag-ir.workspace = true
+sag-model.workspace = true
+sag-runtime.workspace = true
+
+[dev-dependencies]
+sag-evidence.workspace = true
+
+[features]
+# Tests that create real resources in a cloud account. Never on in CI.
+live-gcp = []
+
+[lints]
+workspace = true

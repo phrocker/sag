@@ -44,6 +44,13 @@ The first preview. Formats and interfaces will change before 1.0.
   arguments that went unchecked, and a release declared as a few bits
   that could carry anything. `docs/attack-runs/` has the model runs.
 
+### In the repository, not in this release
+
+- **`sag-isolation`**: disposable cloud machines locked to a set of
+  addresses, whose creation, locking and removal each need a signed
+  approval at the monitor. Google Cloud first. Tested against an
+  in-memory cloud; not yet run against a real project.
+
 ### Known limits
 
 See `SECURITY.md`. The ones that most affect use: one monitor per
