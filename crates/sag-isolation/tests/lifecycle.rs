@@ -1258,3 +1258,62 @@ fn a_request_that_entered_somewhere_else_is_not_the_engagements() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn address_pinned_lock_signs_expiry_and_launches_unprivileged() {
+    let mut rig = rig();
+    let handle = rig.runner.provision(&spec()).unwrap();
+    let policy = EgressPolicy::new([sag_isolation::Cidr::parse("93.184.216.34").unwrap()], []);
+    rig.runner
+        .lock_address_pinned(&handle.id, &policy, &proxy(), 1_200)
+        .unwrap();
+    let asked = rig.asked.lock().unwrap();
+    let ask = asked.last().unwrap();
+    assert!(ask.detail.contains("expires_unix=1200\n"));
+    assert!(ask.detail.contains("guest_policy="));
+    drop(asked);
+    let (_, arm) = rig.runner.cloud().scripts.last().unwrap();
+    assert!(arm.contains("meta time >= "));
+    assert!(arm.contains("93.184.216.34/32 accept"));
+    rig.runner
+        .exec(&handle.id, "true", &[], Duration::from_secs(2))
+        .unwrap();
+    let (_, launch) = rig.runner.cloud().scripts.last().unwrap();
+    assert!(launch.contains("ip netns exec sag-workload setpriv"));
+    assert!(launch.contains("--no-new-privs"));
+    assert!(launch.contains("--bounding-set=-all"));
+    assert!(rig
+        .runner
+        .lock_egress(&handle.id, &policy, &proxy())
+        .is_err());
+    rig.clock.store(1_200, Ordering::SeqCst);
+    assert!(matches!(
+        rig.runner
+            .exec(&handle.id, "true", &[], Duration::from_secs(2)),
+        Err(Error::RequestEnded)
+    ));
+}
+
+#[test]
+fn failed_address_pinned_setup_keeps_runner_locked_against_execution() {
+    let mut rig = rig();
+    let handle = rig.runner.provision(&spec()).unwrap();
+    let policy = EgressPolicy::new([sag_isolation::Cidr::parse("93.184.216.34").unwrap()], []);
+    rig.runner.cloud_mut().replies.push((
+        "ip netns add sag-workload".into(),
+        Output {
+            exit_code: Some(1),
+            ..Output::default()
+        },
+    ));
+    assert!(rig
+        .runner
+        .lock_address_pinned(&handle.id, &policy, &proxy(), 1_200)
+        .is_err());
+    assert!(matches!(
+        rig.runner
+            .exec(&handle.id, "true", &[], Duration::from_secs(2)),
+        Err(Error::NotLocked)
+    ));
+    rig.runner.destroy(&handle).unwrap();
+}

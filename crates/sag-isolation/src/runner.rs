@@ -14,6 +14,7 @@ use sag_runtime::{Monitor, Request, Resource};
 
 use crate::cloud::{Cloud, CloudError, Found, InstanceSpec, Kind, Output, Placement};
 use crate::host::{self, Proxy, Sources};
+use crate::namespace;
 use crate::policy::{self, Cidr, EgressPolicy};
 use crate::system::{self, Roles};
 
@@ -295,6 +296,8 @@ impl Config {
 struct Run {
     placement: Placement,
     locked: bool,
+    namespace_expiry: Option<u64>,
+    lifetime_ceiling: u64,
     /// The install sources that were opened while tools were installed.
     /// After the lock they must be closed again, and the lock checks it.
     opened: Vec<IpAddr>,
@@ -624,6 +627,9 @@ impl<C: Cloud> Runner<C> {
     /// the tools, with egress open only to the install sources. If any of
     /// that fails, what was created is removed again.
     pub fn provision(&mut self, spec: &RunSpec) -> Result<RunHandle, Error> {
+        let lifetime_ceiling = (self.clock)()
+            .max(self.monitor.now())
+            .saturating_add(spec.max_lifetime.as_secs());
         let mut sources = self.config.sources.clone();
         let mut tools = Vec::new();
         for name in &spec.tools {
@@ -826,6 +832,8 @@ impl<C: Cloud> Runner<C> {
             Run {
                 placement: spec.placement.clone(),
                 locked: false,
+                namespace_expiry: None,
+                lifetime_ceiling,
                 opened,
             },
         );
@@ -847,11 +855,51 @@ impl<C: Cloud> Runner<C> {
         policy: &EgressPolicy,
         proxy: &Proxy,
     ) -> Result<(), Error> {
+        self.lock_with_mode(run, policy, proxy, None)
+    }
+
+    /// Lock a disposable runner for an IPv4 address-pinned workload. The
+    /// approved deadline is enforced by the guest kernel. Applications must
+    /// already have their endpoint addresses; this mode provides no resolver.
+    /// The namespace can only be locked once; reprovision to change its policy.
+    pub fn lock_address_pinned(
+        &mut self,
+        run: &str,
+        policy: &EgressPolicy,
+        proxy: &Proxy,
+        expires_unix: u64,
+    ) -> Result<(), Error> {
+        self.lock_with_mode(run, policy, proxy, Some(expires_unix))
+    }
+
+    fn lock_with_mode(
+        &mut self,
+        run: &str,
+        policy: &EgressPolicy,
+        proxy: &Proxy,
+        expires_unix: Option<u64>,
+    ) -> Result<(), Error> {
         let names = Names::of(&self.netlist.digest(), run)?;
         let known = self
             .runs
             .get(run)
             .ok_or_else(|| Error::UnknownRun(run.to_string()))?;
+        if known.namespace_expiry.is_some() {
+            return Err(Error::UnsafePolicy(
+                "an address-pinned runner cannot be relocked".into(),
+            ));
+        }
+        if let Some(expires) = expires_unix {
+            if expires <= (self.clock)().max(self.monitor.now())
+                || expires > known.lifetime_ceiling
+                || policy.allow().is_empty()
+                || policy.allow().iter().any(|range| !range.is_v4())
+            {
+                return Err(Error::UnsafePolicy(
+                    "address-pinned mode requires IPv4 allow ranges and a future deadline within the runner lifetime".into(),
+                ));
+            }
+        }
         let placement = known.placement.clone();
         // What the machine will be asked to try, as root, and must fail
         // at: everything that was open during the install and is not in
@@ -879,7 +927,15 @@ impl<C: Cloud> Runner<C> {
         })?;
         // The approver is shown the proxy as well as the policy: its
         // program and rules by digest, its arguments in full.
-        let proxy_text = host::proxy_canonical(proxy);
+        let mut proxy_text = host::proxy_canonical(proxy);
+        let arm = expires_unix.map(|expires| {
+            let script = namespace::arm(policy, expires);
+            proxy_text.push_str(&format!(
+                "workload=address-pinned-v1\nexpires_unix={expires}\nguest_policy={}\n",
+                Digest::of(script.as_bytes()),
+            ));
+            script
+        });
         let proxy_digest = Digest::of(proxy_text.as_bytes()).to_string();
         let detail = format!("{}{proxy_text}", policy.canonical());
         let digest = policy.digest().to_string();
@@ -930,6 +986,15 @@ impl<C: Cloud> Runner<C> {
                         checked.stderr.trim()
                     )));
                 }
+                if let Some(script) = &arm {
+                    let armed = cloud.run(&machine, &placement, script, Duration::from_secs(45))?;
+                    if !armed.succeeded() {
+                        return Err(CloudError(format!(
+                            "the workload boundary did not arm: {}",
+                            armed.stderr.trim()
+                        )));
+                    }
+                }
                 Ok(())
             })();
             match done {
@@ -947,6 +1012,7 @@ impl<C: Cloud> Runner<C> {
         // Until this succeeds again, the runner is not locked.
         if let Some(r) = self.runs.get_mut(run) {
             r.locked = false;
+            r.namespace_expiry = expires_unix;
         }
         self.gated(
             system::LOCK_EGRESS,
@@ -980,11 +1046,16 @@ impl<C: Cloud> Runner<C> {
             return Err(Error::NotLocked);
         }
         let placement = known.placement.clone();
+        let namespace_expiry = known.namespace_expiry;
         // No signature is asked for a command, but it is still done under
         // the engagement's request, and not after that has ended.
         self.live()?;
-        let script = host::command_script(program, args, timeout)
-            .ok_or_else(|| Error::System("the command cannot be written in a script".into()))?;
+        let script = match namespace_expiry {
+            Some(expires) if expires <= self.monitor.now() => return Err(Error::RequestEnded),
+            Some(expires) => namespace::command(program, args, timeout, expires),
+            None => host::command_script(program, args, timeout),
+        }
+        .ok_or_else(|| Error::System("the command cannot be written in a script".into()))?;
         self.cloud
             .run(
                 &names.instance(),
