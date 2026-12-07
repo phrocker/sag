@@ -890,13 +890,19 @@ impl<C: Cloud> Runner<C> {
             ));
         }
         if let Some(expires) = expires_unix {
+            let request_expiry = self
+                .monitor
+                .context(&self.request)
+                .and_then(|id| self.monitor.state().context(id))
+                .ok_or(Error::RequestEnded)?
+                .expiry;
             if expires <= (self.clock)().max(self.monitor.now())
-                || expires > known.lifetime_ceiling
+                || expires > known.lifetime_ceiling.min(request_expiry)
                 || policy.allow().is_empty()
                 || policy.allow().iter().any(|range| !range.is_v4())
             {
                 return Err(Error::UnsafePolicy(
-                    "address-pinned mode requires IPv4 allow ranges and a future deadline within the runner lifetime".into(),
+                    "address-pinned mode requires IPv4 allow ranges and a future deadline within the runner lifetime and signed request".into(),
                 ));
             }
         }

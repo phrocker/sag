@@ -1274,6 +1274,8 @@ fn address_pinned_lock_signs_expiry_and_launches_unprivileged() {
     drop(asked);
     let (_, arm) = rig.runner.cloud().scripts.last().unwrap();
     assert!(arm.contains("meta time >= "));
+    assert!(arm.contains("ip saddr @lease jump allowed"));
+    assert!(arm.contains("ip daddr @lease ct state established accept"));
     assert!(arm.contains("93.184.216.34/32 accept"));
     rig.runner
         .exec(&handle.id, "true", &[], Duration::from_secs(2))
@@ -1316,4 +1318,19 @@ fn failed_address_pinned_setup_keeps_runner_locked_against_execution() {
         Err(Error::NotLocked)
     ));
     rig.runner.destroy(&handle).unwrap();
+}
+
+#[test]
+fn address_pinned_deadline_cannot_outlive_the_signed_request() {
+    let mut rig = rig();
+    rig.clock.store(99_900, Ordering::SeqCst);
+    let handle = rig.runner.provision(&spec()).unwrap();
+    let policy = EgressPolicy::new([sag_isolation::Cidr::parse("93.184.216.34").unwrap()], []);
+    let operations = rig.runner.cloud().log.len();
+    assert!(matches!(
+        rig.runner
+            .lock_address_pinned(&handle.id, &policy, &proxy(), 100_001),
+        Err(Error::UnsafePolicy(_))
+    ));
+    assert_eq!(rig.runner.cloud().log.len(), operations);
 }

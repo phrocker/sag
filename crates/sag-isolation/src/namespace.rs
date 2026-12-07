@@ -17,7 +17,9 @@ pub(crate) fn arm(policy: &EgressPolicy, expires_unix: u64) -> String {
     }
     format!(
         r#"set -eu
-test "$(date +%s)" -lt {expires_unix}
+now=$(date +%s)
+test "$now" -lt {expires_unix}
+lease=$(({expires_unix} - now))s
 expire=$(date -d @{expires_unix} '+%Y-%m-%d %H:%M:%S')
 out=$(ip -4 route show default | awk '{{ for (i=1;i<NF;i++) if ($i=="dev") {{print $(i+1); exit}} }}')
 case "$out" in ''|*[!a-zA-Z0-9_.-]*) exit 1 ;; esac
@@ -28,6 +30,10 @@ ip addr add 172.31.255.253/30 dev sagwl-host
 ip -n {NAME} addr add 172.31.255.254/30 dev sagwl-guest
 nft -f - <<RULES
 table inet sag_workload {{
+ set lease {{
+  type ipv4_addr; flags timeout;
+  elements = {{ 172.31.255.254 timeout $lease }}
+ }}
  chain input {{
   type filter hook input priority 0; policy accept;
   iifname "sagwl-host" drop
@@ -40,8 +46,10 @@ table inet sag_workload {{
   type filter hook forward priority 0; policy drop;
   iifname "sagwl-host" meta time >= "$expire" drop
   oifname "sagwl-host" meta time >= "$expire" drop
-  oifname "sagwl-host" ct state established accept
-  iifname "sagwl-host" ip saddr != 172.31.255.254 drop
+  oifname "sagwl-host" ip daddr @lease ct state established accept
+  iifname "sagwl-host" ip saddr @lease jump allowed
+ }}
+ chain allowed {{
   {rules}
  }}
 }}
