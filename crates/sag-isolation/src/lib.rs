@@ -57,6 +57,7 @@ pub mod cloud;
 pub mod fake;
 pub mod gcp;
 pub mod host;
+mod namespace;
 pub mod policy;
 mod runner;
 pub mod system;
