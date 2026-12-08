@@ -980,16 +980,24 @@ impl<C: Cloud> Runner<C> {
                         started.stderr.trim()
                     )));
                 }
+                // Each denied IPv4 canary is tested serially with a five-second
+                // timeout. Package mirrors can add enough addresses to exceed
+                // a fixed minute while every denial is working as expected.
+                let canaries = must_fail.iter().filter(|ip| ip.is_ipv4()).count() as u64;
+                let verification_budget =
+                    Duration::from_secs(60_u64.saturating_add(canaries.saturating_mul(5)));
                 let checked = cloud.run(
                     &machine,
                     &placement,
                     &host::verify_script(&must_fail),
-                    Duration::from_secs(60),
+                    verification_budget,
                 )?;
                 if !checked.succeeded() || !checked.stdout.contains(host::LOCK_VERIFIED) {
                     return Err(CloudError(format!(
-                        "the machine is not locked: {}",
-                        checked.stderr.trim()
+                        "the machine is not locked (exit {:?}): {} {}",
+                        checked.exit_code,
+                        checked.stderr.trim(),
+                        checked.stdout.trim()
                     )));
                 }
                 if let Some(script) = &arm {
