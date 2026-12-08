@@ -652,6 +652,13 @@ fn only_install_sources_the_configuration_names_open_the_firewall() {
 
 #[test]
 fn tools_are_installed_by_recipe_or_not_at_all() {
+    let firewall = host::tool("workload-firewall").unwrap();
+    assert!(firewall.hosts.is_empty());
+    assert!(firewall.install.contains("systemctl mask nftables.service"));
+    assert!(firewall
+        .install
+        .contains("apt-get install -y -q nftables iproute2 util-linux"));
+    assert!(host::tool("workload-firewall@latest").is_none());
     let nuclei = host::tool("nuclei").unwrap();
     assert_eq!(
         nuclei.hosts,

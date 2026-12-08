@@ -124,6 +124,13 @@ pub fn tool(request: &str) -> Option<Tool> {
         return None;
     }
     match name {
+        "workload-firewall" if request == name => Some(Tool {
+            name: name.to_string(),
+            hosts: Vec::new(),
+            // Prevent a distribution service from loading its standalone
+            // policy over SAG's existing host firewall during installation.
+            install: "set -eu\nsystemctl mask nftables.service\nexport DEBIAN_FRONTEND=noninteractive\napt-get update -q\napt-get install -y -q nftables iproute2 util-linux\n".into(),
+        }),
         "nuclei" => Some(Tool {
             name: name.to_string(),
             hosts: vec![
